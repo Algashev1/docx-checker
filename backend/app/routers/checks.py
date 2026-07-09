@@ -1,0 +1,175 @@
+from fastapi import APIRouter, Depends, HTTPException, Query
+from sqlalchemy.orm import Session
+import docx as docx_lib
+
+from .. import models, schemas, security
+from ..database import get_db
+from ..rule_engine import run_checks, run_checks_no_rules
+
+router = APIRouter(prefix="/api/checks", tags=["checks"])
+
+
+def _paragraphs_with_issue_ids(parsed, issues_with_ids):
+    """issues_with_ids: list of (issue_row) with .id and .paragraph_index"""
+    by_para = {}
+    for iss in issues_with_ids:
+        if iss.paragraph_index is not None and iss.paragraph_index >= 0:
+            by_para.setdefault(iss.paragraph_index, []).append(iss.id)
+    return [
+        schemas.ParagraphOut(
+            index=p["index"],
+            text=p["text"],
+            page_number=p["page_number"],
+            is_heading=p["is_heading"],
+            style_name=p["style_name"],
+            issue_ids=by_para.get(p["index"], []),
+            boxes=p.get("boxes", []),
+        )
+        for p in parsed
+    ]
+
+
+@router.post("", response_model=schemas.CheckRunDetailOut)
+def create_check(
+    payload: schemas.CheckRequest,
+    current_user: models.User = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    doc_row = db.query(models.Document).filter(models.Document.id == payload.document_id).first()
+    if not doc_row:
+        raise HTTPException(status_code=404, detail="Документ не найден")
+    if doc_row.owner_id != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Нет доступа к этому документу")
+
+    ruleset = db.query(models.RuleSet).filter(models.RuleSet.id == payload.ruleset_id).first()
+    if not ruleset:
+        raise HTTPException(status_code=404, detail="Набор правил не найден")
+
+    try:
+        document = docx_lib.Document(doc_row.stored_path)
+    except Exception as exc:
+        raise HTTPException(status_code=400, detail=f"Не удалось открыть документ: {exc}")
+
+    enabled_rules = db.query(models.Rule).filter(
+        models.Rule.rule_set_id == ruleset.id, models.Rule.is_enabled == True  # noqa: E712
+    ).all()
+    enabled_codes = {r.code for r in enabled_rules}
+
+    if not enabled_rules:
+        issues = run_checks_no_rules()
+        parsed = doc_row.paragraphs_json or []
+    else:
+        issues, parsed = run_checks(
+            document, enabled_codes, payload.excluded_pages,
+            precomputed_paragraphs=doc_row.paragraphs_json,
+        )
+
+    summary = {"errors": 0, "warnings": 0, "info": 0}
+    for iss in issues:
+        if iss.severity == "error":
+            summary["errors"] += 1
+        elif iss.severity == "warning":
+            summary["warnings"] += 1
+        else:
+            summary["info"] += 1
+
+    result = "ok" if len(issues) == 0 else "has_issues"
+
+    check_run = models.CheckRun(
+        document_id=doc_row.id,
+        ruleset_id=ruleset.id,
+        requested_by=current_user.id,
+        status="done",
+        excluded_pages=payload.excluded_pages or [],
+        result=result,
+        summary=summary,
+    )
+    db.add(check_run)
+    db.flush()
+
+    issue_rows = []
+    for iss in issues:
+        row = models.Issue(
+            check_run_id=check_run.id,
+            rule_code=iss.rule_code,
+            severity=iss.severity,
+            message=iss.message,
+            paragraph_index=iss.paragraph_index,
+            page_number=iss.page_number,
+            excerpt=iss.excerpt,
+        )
+        db.add(row)
+        issue_rows.append(row)
+
+    db.commit()
+    db.refresh(check_run)
+    for row in issue_rows:
+        db.refresh(row)
+
+    paragraphs_out = _paragraphs_with_issue_ids(parsed, issue_rows)
+
+    return schemas.CheckRunDetailOut(
+        check_run=schemas.CheckRunOut.model_validate(check_run),
+        issues=[schemas.IssueOut.model_validate(r) for r in issue_rows],
+        paragraphs=paragraphs_out,
+        document_filename=doc_row.original_filename,
+        ruleset_name=ruleset.name,
+        document_pagination_method=doc_row.pagination_method,
+    )
+
+
+@router.get("", response_model=list[schemas.CheckHistoryItemOut])
+def list_checks(
+    all: bool = Query(False),
+    current_user: models.User = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    query = db.query(models.CheckRun)
+    if not (all and current_user.role == "admin"):
+        query = query.filter(models.CheckRun.requested_by == current_user.id)
+    runs = query.order_by(models.CheckRun.created_at.desc()).all()
+
+    result = []
+    for run in runs:
+        doc = db.query(models.Document).filter(models.Document.id == run.document_id).first()
+        ruleset = db.query(models.RuleSet).filter(models.RuleSet.id == run.ruleset_id).first()
+        requester = db.query(models.User).filter(models.User.id == run.requested_by).first()
+        result.append(schemas.CheckHistoryItemOut(
+            id=run.id,
+            document_filename=doc.original_filename if doc else "?",
+            ruleset_name=ruleset.name if ruleset else "?",
+            result=run.result,
+            summary=run.summary or {},
+            created_at=run.created_at,
+            requested_by_email=requester.email if requester else None,
+        ))
+    return result
+
+
+@router.get("/{check_id}", response_model=schemas.CheckRunDetailOut)
+def get_check(
+    check_id: int,
+    current_user: models.User = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    run = db.query(models.CheckRun).filter(models.CheckRun.id == check_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Проверка не найдена")
+    if run.requested_by != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Нет доступа к этой проверке")
+
+    doc_row = db.query(models.Document).filter(models.Document.id == run.document_id).first()
+    ruleset = db.query(models.RuleSet).filter(models.RuleSet.id == run.ruleset_id).first()
+    issue_rows = db.query(models.Issue).filter(models.Issue.check_run_id == run.id).all()
+
+    parsed = doc_row.paragraphs_json if doc_row else []
+    paragraphs_out = _paragraphs_with_issue_ids(parsed, issue_rows)
+
+    return schemas.CheckRunDetailOut(
+        check_run=schemas.CheckRunOut.model_validate(run),
+        issues=[schemas.IssueOut.model_validate(r) for r in issue_rows],
+        paragraphs=paragraphs_out,
+        document_filename=doc_row.original_filename if doc_row else "?",
+        ruleset_name=ruleset.name if ruleset else "?",
+        document_pagination_method=doc_row.pagination_method if doc_row else "heuristic",
+    )

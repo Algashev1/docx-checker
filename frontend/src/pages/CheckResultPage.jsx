@@ -1,0 +1,115 @@
+import { useCallback, useEffect, useState } from 'react';
+import { useParams } from 'react-router-dom';
+import { api } from '../api';
+import PagedDocumentView from '../components/PagedDocumentView';
+import PdfDocumentView from '../components/PdfDocumentView';
+
+const SEVERITY_LABEL = { error: 'Ошибка', warning: 'Предупреждение', info: 'Инфо' };
+
+export default function CheckResultPage() {
+  const { id } = useParams();
+  const [data, setData] = useState(null);
+  const [error, setError] = useState('');
+  const [highlighted, setHighlighted] = useState(null);
+  const [pdfUnavailable, setPdfUnavailable] = useState(false);
+  const handlePdfUnavailable = useCallback(() => setPdfUnavailable(true), []);
+
+  useEffect(() => {
+    setData(null);
+    setError('');
+    setPdfUnavailable(false);
+    api
+      .getCheck(id)
+      .then(setData)
+      .catch((err) => setError(err.message));
+  }, [id]);
+
+  if (error) return <div className="error-banner">{error}</div>;
+  if (!data) return <div className="page-loading">Загрузка результата…</div>;
+
+  const { check_run, issues, paragraphs, document_filename, ruleset_name, document_pagination_method } = data;
+  const issuesById = Object.fromEntries(issues.map((i) => [i.id, i]));
+  const ok = check_run.result === 'ok';
+
+  function scrollToParagraph(paragraphIndex) {
+    setHighlighted(paragraphIndex);
+    const el = window.document.getElementById(`paragraph-${paragraphIndex}`);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  return (
+    <div>
+      <h1>Результат проверки</h1>
+      <p className="muted">
+        Документ: <strong>{document_filename}</strong> · Набор правил:{' '}
+        <strong>{ruleset_name}</strong> · Дата:{' '}
+        {new Date(check_run.created_at).toLocaleString('ru-RU')}
+        {check_run.excluded_pages?.length > 0 && (
+          <>
+            {' '}
+            · Исключённые страницы: {check_run.excluded_pages.join(', ')}
+          </>
+        )}
+      </p>
+
+      {ok ? (
+        <div className="result-banner ok">Всё хорошо, ошибок не найдено.</div>
+      ) : (
+        <div className="result-banner issues">
+          Найдено {check_run.summary.errors || 0} ошибок, {check_run.summary.warnings || 0}{' '}
+          предупреждений, {check_run.summary.info || 0} информационных замечаний.
+        </div>
+      )}
+
+      <div className="result-columns">
+        <div className="document-view">
+          {document_pagination_method === 'rendered' && !pdfUnavailable ? (
+            <PdfDocumentView
+              documentId={check_run.document_id}
+              paragraphs={paragraphs}
+              issuesById={issuesById}
+              highlightedParagraphIndex={highlighted}
+              excludedPages={new Set(check_run.excluded_pages || [])}
+              onUnavailable={handlePdfUnavailable}
+            />
+          ) : (
+            <PagedDocumentView
+              paragraphs={paragraphs}
+              issuesById={issuesById}
+              highlightedParagraphIndex={highlighted}
+              excludedPages={new Set(check_run.excluded_pages || [])}
+            />
+          )}
+        </div>
+
+        <div className="issues-panel">
+          <h3>Список замечаний ({issues.length})</h3>
+          {issues.length === 0 && <p className="muted">Замечаний нет.</p>}
+          {issues.map((issue) => (
+            <div
+              key={issue.id}
+              className="issue-card"
+              onClick={() => {
+                if (issue.paragraph_index >= 0) scrollToParagraph(issue.paragraph_index);
+              }}
+            >
+              <div className="issue-rule">
+                <span className={`badge ${issue.severity}`}>{SEVERITY_LABEL[issue.severity]}</span>{' '}
+                {issue.rule_code}
+              </div>
+              <div className="issue-message">{issue.message}</div>
+              <div className="issue-meta">
+                {issue.page_number != null ? (
+                  <>Страница {issue.page_number}</>
+                ) : (
+                  <span className="badge doc-level">весь документ</span>
+                )}
+                {issue.excerpt && <> · «{issue.excerpt}»</>}
+              </div>
+            </div>
+          ))}
+        </div>
+      </div>
+    </div>
+  );
+}
