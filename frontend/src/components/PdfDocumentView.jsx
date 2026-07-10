@@ -28,6 +28,7 @@ export default function PdfDocumentView({
   onTogglePage = null,
   onUnavailable = () => {},
   columns = 1,
+  onParagraphClick = null,
 }) {
   const containerRef = useRef(null);
   const [containerWidth, setContainerWidth] = useState(0);
@@ -100,6 +101,7 @@ export default function PdfDocumentView({
           highlightedParagraphIndex={highlightedParagraphIndex}
           isExcluded={excludedPages?.has(pageNum) ?? false}
           onTogglePage={onTogglePage}
+          onParagraphClick={onParagraphClick}
         />
       ))}
     </div>
@@ -115,6 +117,7 @@ function PdfPage({
   highlightedParagraphIndex,
   isExcluded,
   onTogglePage,
+  onParagraphClick,
 }) {
   const canvasRef = useRef(null);
   const renderTaskRef = useRef(null);
@@ -197,9 +200,12 @@ function PdfPage({
             const sev = severityOfParagraph(p, issuesById);
             const isHighlighted = highlightedParagraphIndex === p.index;
             if (!sev && !isHighlighted) return [];
+            const clickable = Boolean(sev && onParagraphClick);
+            const handleClick = clickable ? () => onParagraphClick(p.index) : undefined;
             const classes = ['pdf-highlight-box'];
             if (sev) classes.push(`sev-${sev}`);
             if (isHighlighted) classes.push('highlighted');
+            if (clickable) classes.push('clickable');
             if (!p.boxes || p.boxes.length === 0) {
               // LibreOffice/PyMuPDF couldn't locate this paragraph's exact
               // text on the page (line-wrap/hyphenation/formatting
@@ -218,11 +224,13 @@ function PdfPage({
                 key={`${p.index}-${boxIdx}`}
                 id={boxIdx === 0 ? `paragraph-${p.index}` : undefined}
                 className={classes.join(' ')}
+                onClick={handleClick}
                 style={{
                   left: `${x0 * renderedSize.width}px`,
                   top: `${y0 * renderedSize.height}px`,
                   width: `${(x1 - x0) * renderedSize.width}px`,
                   height: `${(y1 - y0) * renderedSize.height}px`,
+                  pointerEvents: clickable ? 'auto' : undefined,
                 }}
               />
             ));

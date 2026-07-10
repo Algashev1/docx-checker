@@ -7,6 +7,7 @@ export default function PagedDocumentView({
   excludedPages = null,
   onTogglePage = null,
   columns = 1,
+  onParagraphClick = null,
 }) {
   if (!paragraphs || paragraphs.length === 0) {
     return <p className="muted">Нет текста для отображения.</p>;
@@ -50,13 +51,22 @@ export default function PagedDocumentView({
             <div className="page-sheet-body">
               {byPage.get(pageNum).map((p) => {
                 const sev = severityOfParagraph(p, issuesById);
+                const isEmpty = !p.text.trim();
+                const clickable = Boolean(sev && onParagraphClick);
                 const classes = ['paragraph-block'];
-                if (!p.text.trim()) classes.push('empty');
+                if (isEmpty) classes.push('empty');
+                if (isEmpty && sev) classes.push('empty-flagged');
                 if (p.is_heading) classes.push('heading');
                 if (sev) classes.push(`sev-${sev}`);
                 if (highlightedParagraphIndex === p.index) classes.push('highlighted');
+                if (clickable) classes.push('clickable');
                 return (
-                  <div key={p.index} id={`paragraph-${p.index}`} className={classes.join(' ')}>
+                  <div
+                    key={p.index}
+                    id={`paragraph-${p.index}`}
+                    className={classes.join(' ')}
+                    onClick={clickable ? () => onParagraphClick(p.index) : undefined}
+                  >
                     {p.text || ' '}
                   </div>
                 );

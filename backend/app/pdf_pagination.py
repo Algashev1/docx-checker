@@ -213,6 +213,59 @@ def _assign_paragraph_boxes(fitz_doc, paragraphs):
     return result
 
 
+# Minimum visible height (as a fraction of page height) for an interpolated
+# blank-space box -- a true zero-height gap wouldn't be visible/clickable on
+# screen, so pad it out to at least this much, centered on the gap.
+MIN_GAP_BOX_HEIGHT = 0.012
+
+
+def _fill_blank_paragraph_boxes(paragraphs):
+    """
+    Blank paragraphs (no text) never get a box from _assign_paragraph_boxes
+    -- there's nothing to search for. That's fine for most rules (nothing
+    to highlight for an empty paragraph), but the empty_space rule's whole
+    point *is* to flag blank paragraphs / stray page breaks, so leaving
+    them with no visible highlight defeats the purpose.
+
+    For each blank paragraph, interpolate a highlight box spanning the
+    vertical gap between the nearest preceding and following paragraph on
+    the *same page* that do have a real box -- i.e. draw a band over the
+    actual empty space on the page, rather than guessing. Falls back to
+    the page edge when there's no neighbour on one side (blank run at the
+    very top/bottom of a page), and leaves the paragraph without a box if
+    neither neighbour has one (e.g. an entire page of blank paragraphs --
+    nothing to anchor the interpolation to).
+    """
+    n = len(paragraphs)
+
+    def _same_page_box(i, step):
+        j = i + step
+        while 0 <= j < n and paragraphs[j]["page_number"] == paragraphs[i]["page_number"]:
+            if paragraphs[j].get("boxes"):
+                return paragraphs[j]["boxes"]
+            j += step
+        return None
+
+    result = list(paragraphs)
+    for i, p in enumerate(result):
+        if p.get("boxes") or p.get("text", "").strip():
+            continue
+        prev_boxes = _same_page_box(i, -1)
+        next_boxes = _same_page_box(i, 1)
+        if prev_boxes is None and next_boxes is None:
+            continue
+        y0 = max((b[3] for b in prev_boxes), default=0.0) if prev_boxes else 0.0
+        y1 = min((b[1] for b in next_boxes), default=1.0) if next_boxes else 1.0
+        if y1 < y0:
+            y0, y1 = y1, y0
+        if y1 - y0 < MIN_GAP_BOX_HEIGHT:
+            mid = (y0 + y1) / 2
+            y0 = max(0.0, mid - MIN_GAP_BOX_HEIGHT / 2)
+            y1 = min(1.0, mid + MIN_GAP_BOX_HEIGHT / 2)
+        result[i] = {**p, "boxes": [[0.08, y0, 0.92, y1]]}
+    return result
+
+
 def try_accurate_pagination(docx_path, parsed_paragraphs, persist_pdf_path=None):
     """
     Attempt to replace the heuristic page numbers already present in
@@ -255,6 +308,7 @@ def try_accurate_pagination(docx_path, parsed_paragraphs, persist_pdf_path=None)
         try:
             updated, page_count = _assign_pages_from_pdf(parsed_paragraphs, page_texts)
             updated = _assign_paragraph_boxes(fitz_doc, updated)
+            updated = _fill_blank_paragraph_boxes(updated)
         except Exception:
             fitz_doc.close()
             return parsed_paragraphs, fallback_count, "heuristic", None

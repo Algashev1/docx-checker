@@ -11,6 +11,7 @@ export default function CheckResultPage() {
   const [data, setData] = useState(null);
   const [error, setError] = useState('');
   const [highlighted, setHighlighted] = useState(null);
+  const [selectedIssueId, setSelectedIssueId] = useState(null);
   const [pdfUnavailable, setPdfUnavailable] = useState(false);
   const handlePdfUnavailable = useCallback(() => setPdfUnavailable(true), []);
 
@@ -35,6 +36,20 @@ export default function CheckResultPage() {
     setHighlighted(paragraphIndex);
     const el = window.document.getElementById(`paragraph-${paragraphIndex}`);
     if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  function scrollToIssue(issueId) {
+    setSelectedIssueId(issueId);
+    const el = window.document.getElementById(`issue-${issueId}`);
+    if (el) el.scrollIntoView({ behavior: 'smooth', block: 'center' });
+  }
+
+  function handleParagraphClick(paragraphIndex) {
+    setHighlighted(paragraphIndex);
+    const para = paragraphs.find((p) => p.index === paragraphIndex);
+    if (para?.issue_ids?.length) {
+      scrollToIssue(para.issue_ids[0]);
+    }
   }
 
   return (
@@ -71,6 +86,7 @@ export default function CheckResultPage() {
               highlightedParagraphIndex={highlighted}
               excludedPages={new Set(check_run.excluded_pages || [])}
               onUnavailable={handlePdfUnavailable}
+              onParagraphClick={handleParagraphClick}
             />
           ) : (
             <PagedDocumentView
@@ -78,6 +94,7 @@ export default function CheckResultPage() {
               issuesById={issuesById}
               highlightedParagraphIndex={highlighted}
               excludedPages={new Set(check_run.excluded_pages || [])}
+              onParagraphClick={handleParagraphClick}
             />
           )}
         </div>
@@ -88,8 +105,10 @@ export default function CheckResultPage() {
           {issues.map((issue) => (
             <div
               key={issue.id}
-              className="issue-card"
+              id={`issue-${issue.id}`}
+              className={`issue-card${issue.id === selectedIssueId ? ' selected' : ''}`}
               onClick={() => {
+                setSelectedIssueId(issue.id);
                 if (issue.paragraph_index >= 0) scrollToParagraph(issue.paragraph_index);
               }}
             >

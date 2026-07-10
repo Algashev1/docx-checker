@@ -266,8 +266,17 @@ body {
   min-height: 10px;
 }
 
+.paragraph-block.empty-flagged {
+  min-height: 22px;
+}
+
 .paragraph-block.heading {
   font-weight: 700;
+}
+
+.paragraph-block.clickable,
+.pdf-highlight-box.clickable {
+  cursor: pointer;
 }
 
 .paragraph-block.sev-error {
@@ -308,6 +317,11 @@ body {
 
 .issue-card:hover {
   border-color: var(--color-primary);
+}
+
+.issue-card.selected {
+  border-color: var(--color-primary);
+  box-shadow: 0 0 0 2px rgba(36, 84, 168, 0.25);
 }
 
 .issue-card .issue-rule {

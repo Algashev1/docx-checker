@@ -24,13 +24,28 @@ STRUCTURAL_TITLES = {
     "СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ",
     "ПРИЛОЖЕНИЕ",
 }
+# "ПРИЛОЖЕНИЕ А", "ПРИЛОЖЕНИЕ Б", ... (STO 5.10.6) -- a lettered appendix
+# title also counts as a structural element start.
+APPENDIX_TITLE_RE = re.compile(r"^ПРИЛОЖЕНИЕ\s+[А-ЯЁ]$")
 
 # Any numbered heading, any depth: "1 ...", "1.2 ...", "1.2.3 ..."
 SECTION_HEADING_RE = re.compile(r"^(\d+(\.\d+)*)\s+\S")
 # A top-level "раздел" only (no dot in the number) -- per 3.4, only these
 # must start on a new page; подразделы/пункты may continue on the same page.
 TOP_LEVEL_SECTION_RE = re.compile(r"^(\d+)\s+\S")
-NUMBERED_LIST_RE = re.compile(r"^\d+\.\s")
+
+# List item detection (STO 4.1.10): numbered items use "N)"/"N.", unnumbered
+# items use some leading dash/bullet character. Both forms are matched
+# loosely here (correct AND common incorrect variants) so the paragraph is
+# still recognised as a list item -- the specific marker character is then
+# checked and reported separately.
+NUMBERED_ITEM_RE = re.compile(r"^(\d+)([.)])\s*(\S.*)$")
+UNNUMBERED_ITEM_RE = re.compile(r"^([-–—•*])\s*(\S.*)$")
+# A "new sentence" starting inside a list item's body (after its own
+# trailing punctuation is stripped) -- punctuation followed by whitespace
+# and a capital letter or digit. Used to flag items that read as more than
+# one sentence.
+MID_SENTENCE_BOUNDARY_RE = re.compile(r"[.!?]\s+[А-ЯA-ZЁ0-9]")
 
 
 def _excerpt(text, length=120):
@@ -117,7 +132,24 @@ def _resolve_line_spacing(paragraph, document):
 
 
 def _looks_like_structural_title(stripped_upper):
-    return stripped_upper in STRUCTURAL_TITLES
+    if stripped_upper in STRUCTURAL_TITLES:
+        return True
+    return bool(APPENDIX_TITLE_RE.match(stripped_upper))
+
+
+def _is_new_page_worthy_heading(stripped):
+    """
+    True if `stripped` is the kind of heading that STO 3.4 requires to
+    start on a new page: a top-level "раздел" (not подраздел/пункт), or a
+    structural element title (ВВЕДЕНИЕ, ЗАКЛЮЧЕНИЕ, ПРИЛОЖЕНИЕ А, ...).
+    Used by the empty_space rule to decide whether blank paragraphs / a
+    manual page break right before this paragraph are justified.
+    """
+    if not stripped:
+        return False
+    if TOP_LEVEL_SECTION_RE.match(stripped):
+        return True
+    return _looks_like_structural_title(stripped.upper())
 
 
 def _is_short_caption_like(text):
@@ -146,6 +178,137 @@ def _starts_new_page(parsed, i):
     return (i == 0) or entry["has_page_break_before"] or (
         i > 0 and parsed[i - 1]["page_number"] != entry["page_number"]
     )
+
+
+def _paragraph_has_visual_content(paragraph):
+    """
+    True if this paragraph contains an inline/floating image, drawing, or
+    other embedded graphic object. python-docx's paragraph.text only reads
+    <w:t> runs -- a paragraph that's just a picture (no caption text in the
+    same paragraph) comes back with empty text, which would otherwise look
+    identical to a genuinely blank paragraph to the empty_space rule.
+    """
+    p_elem = paragraph._p
+    for tag in ("w:drawing", "w:pict", "w:object"):
+        if p_elem.find(".//" + qn(tag)) is not None:
+            return True
+    return False
+
+
+def _is_blank_for_empty_space(paragraph):
+    return not paragraph.text.strip() and not _paragraph_has_visual_content(paragraph)
+
+
+def _build_numbering_map(document):
+    """
+    Map (numId, ilvl) -> (numFmt, lvlText) by resolving each numId's
+    abstractNumId and reading that level's format straight out of
+    numbering.xml. This is what lets a *real* Word auto-numbered/bulleted
+    list (<w:numPr> on the paragraph, no marker text typed by the user at
+    all -- python-docx's paragraph.text omits Word-generated numbers
+    entirely) be recognised as a list, instead of only paragraphs where
+    the marker was typed as plain text.
+    Best-effort: returns {} if the document has no numbering part or
+    anything about it is malformed -- callers then just fall back to
+    plain-text marker detection for every paragraph.
+    """
+    mapping = {}
+    try:
+        root = document.part.numbering_part.element
+    except Exception:
+        return mapping
+
+    abstract_levels = {}
+    for abs_el in root.findall(qn("w:abstractNum")):
+        abs_id = abs_el.get(qn("w:abstractNumId"))
+        levels = {}
+        for lvl_el in abs_el.findall(qn("w:lvl")):
+            ilvl = lvl_el.get(qn("w:ilvl"))
+            numFmt_el = lvl_el.find(qn("w:numFmt"))
+            lvlText_el = lvl_el.find(qn("w:lvlText"))
+            if ilvl is None or numFmt_el is None:
+                continue
+            levels[ilvl] = (
+                numFmt_el.get(qn("w:val")),
+                (lvlText_el.get(qn("w:val")) if lvlText_el is not None else "") or "",
+            )
+        abstract_levels[abs_id] = levels
+
+    for num_el in root.findall(qn("w:num")):
+        num_id = num_el.get(qn("w:numId"))
+        abs_id_el = num_el.find(qn("w:abstractNumId"))
+        if abs_id_el is None:
+            continue
+        levels = abstract_levels.get(abs_id_el.get(qn("w:val")), {})
+        for ilvl_str, fmt_info in levels.items():
+            try:
+                mapping[(int(num_id), int(ilvl_str))] = fmt_info
+            except (TypeError, ValueError):
+                continue
+    return mapping
+
+
+def _get_numpr(paragraph):
+    """(numId, ilvl) if this paragraph is part of a Word auto-numbered /
+    bulleted list, else None."""
+    pPr = paragraph._p.pPr
+    if pPr is None:
+        return None
+    numPr = pPr.numPr
+    if numPr is None or numPr.numId is None:
+        return None
+    ilvl = numPr.ilvl.val if numPr.ilvl is not None else 0
+    return (numPr.numId.val, ilvl)
+
+
+def _classify_list_item(entry, paragraph, stripped, numbering_map):
+    """
+    Return (kind, marker, body) if this paragraph looks like a list item,
+    else None. kind is "numbered" or "unnumbered"; marker is the delimiter
+    actually used (")" / "." for numbered, the dash/bullet char for
+    unnumbered, or None if it's a Word auto-list whose exact marker
+    glyph couldn't be resolved) -- callers compare it against the
+    STO-correct marker. `body` is the item's text with any typed marker
+    stripped off (for a Word auto-list, the marker isn't in the text to
+    begin with, so `body` is just the paragraph text as-is).
+    Headings and structural titles are never treated as list items, even
+    if they happen to start with a digit ("1 Заголовок" has no "."/")"
+    right after the digit, so it wouldn't match anyway, but stay safe).
+    """
+    if entry["is_heading"]:
+        return None
+    if stripped and _looks_like_structural_title(stripped.upper()):
+        return None
+    if stripped and SECTION_HEADING_RE.match(stripped):
+        return None
+
+    numpr = _get_numpr(paragraph)
+    if numpr is not None:
+        if not stripped:
+            return None
+        fmt_info = numbering_map.get(numpr)
+        if fmt_info:
+            num_fmt, lvl_text = fmt_info
+            if num_fmt == "decimal":
+                marker = ")" if lvl_text.rstrip().endswith(")") else "."
+                return ("numbered", marker, stripped)
+            if num_fmt == "bullet":
+                marker = "-" if lvl_text.strip() == "-" else "•"
+                return ("unnumbered", marker, stripped)
+            return None  # lowerLetter/upperRoman/... -- not covered here
+        # numPr present but format unresolved (unusual/corrupt numbering.xml)
+        # -- still run the content checks, just skip the marker check.
+        return ("unnumbered", None, stripped)
+
+    if not stripped:
+        return None
+    m = NUMBERED_ITEM_RE.match(stripped)
+    if m:
+        return ("numbered", m.group(2), m.group(3))
+    m = UNNUMBERED_ITEM_RE.match(stripped)
+    if m:
+        return ("unnumbered", m.group(1), m.group(2))
+    return None
 
 
 def _footer_has_page_field(section):
@@ -448,32 +611,159 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     excerpt=_excerpt(paragraph.text),
                 ))
 
-    # 11. list_markers -- STO 4.1.10: тире для маркированных списков,
-    # арабские цифры со скобкой (без точки) для нумерованных.
-    if enabled("list_markers"):
+    # 11. list_item_format -- STO 4.1.10 (маркер) plus general list-item
+    # style conventions: numbered items "N)" (no period), unnumbered items
+    # start with a dash "-", each item is one sentence, starts with a
+    # lower-case letter (unless a proper noun), and ends with ";" -- except
+    # the last item of the list, which ends with ".".
+    if enabled("list_item_format"):
+        numbering_map = _build_numbering_map(document)
+        i = 0
+        n = len(parsed)
+        while i < n:
+            entry = parsed[i]
+            paragraph = paragraphs[entry["index"]]
+            stripped = paragraph.text.strip()
+            item = _classify_list_item(entry, paragraph, stripped, numbering_map)
+            if item is None:
+                i += 1
+                continue
+
+            run = []
+            while i < n:
+                e2 = parsed[i]
+                p2 = paragraphs[e2["index"]]
+                s2 = p2.text.strip()
+                c2 = _classify_list_item(e2, p2, s2, numbering_map)
+                if c2 is None:
+                    break
+                run.append((e2, s2, c2))
+                i += 1
+
+            for j, (e2, s2, (kind, marker, body)) in enumerate(run):
+                is_last = j == len(run) - 1
+                reasons = []
+
+                if marker is not None:
+                    if kind == "numbered":
+                        if marker != ")":
+                            reasons.append('нумерованный пункт списка должен иметь вид «N)», без точки')
+                    elif marker != "-":
+                        reasons.append('ненумерованный пункт списка должен начинаться с дефиса «-»')
+
+                body_stripped = body.rstrip()
+                first_alpha = next((ch for ch in body_stripped if ch.isalpha()), None)
+                if first_alpha and first_alpha.isupper():
+                    reasons.append(
+                        "предложение в пункте списка должно начинаться с маленькой буквы, "
+                        "если это не имя собственное"
+                    )
+
+                if is_last:
+                    if not body_stripped.endswith("."):
+                        reasons.append("последний пункт списка должен заканчиваться точкой")
+                elif not body_stripped.endswith(";"):
+                    reasons.append("пункт списка должен заканчиваться точкой с запятой")
+
+                core = body_stripped[:-1] if body_stripped and body_stripped[-1] in ".;!?" else body_stripped
+                if MID_SENTENCE_BOUNDARY_RE.search(core):
+                    reasons.append("пункт списка должен состоять строго из одного предложения")
+
+                if reasons:
+                    issues.append(Issue(
+                        "list_item_format", "warning",
+                        f"Пункт списка «{_excerpt(s2, 60)}»: " + "; ".join(reasons) + ".",
+                        paragraph_index=e2["index"], page_number=e2["page_number"],
+                        excerpt=_excerpt(s2),
+                    ))
+
+    # 12. ai_dash_suspicion -- длинное тире «—» (em dash) редко встречается в
+    # текстах, набранных вручную в Word (обычная раскладка не даёт его без
+    # автозамены), но регулярно появляется в тексте, сгенерированном
+    # нейросетями. Не входит в СТО, это отдельная эвристика.
+    if enabled("ai_dash_suspicion"):
         for entry in parsed:
             idx = entry["index"]
             paragraph = paragraphs[idx]
             text = paragraph.text
-            stripped = text.strip()
-            if not stripped:
-                continue
-            if stripped.startswith("•") or stripped.startswith("*") or stripped.startswith("- "):
+            count = text.count("—")
+            if count:
                 issues.append(Issue(
-                    "list_markers", "info",
-                    "Для маркированного списка следует использовать тире «–» вместо текущего маркера.",
-                    paragraph_index=idx, page_number=entry["page_number"],
-                    excerpt=_excerpt(text),
-                ))
-            elif NUMBERED_LIST_RE.match(stripped):
-                issues.append(Issue(
-                    "list_markers", "info",
-                    "Для нумерованного списка следует использовать формат «1) пункт» вместо «1. пункт».",
+                    "ai_dash_suspicion", "warning",
+                    f"Подозрение на использование ИИ: в тексте встречается длинное тире «—» "
+                    f"({count} раз) — характерный признак текста, сгенерированного нейросетью.",
                     paragraph_index=idx, page_number=entry["page_number"],
                     excerpt=_excerpt(text),
                 ))
 
-    # 12. page_number_footer (document-level, best-effort) -- STO 4.2.1:
+    # 13. empty_space -- пустые абзацы и ручные разрывы страниц не должны
+    # использоваться, кроме как непосредственно перед началом нового
+    # раздела верхнего уровня (не подраздела) или структурного элемента
+    # (ВВЕДЕНИЕ, ЗАКЛЮЧЕНИЕ, СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ, ПРИЛОЖЕНИЕ и
+    # т.п.), которые по 3.4 обязаны начинаться с новой страницы.
+    if enabled("empty_space"):
+        n = len(parsed)
+
+        def _next_nonblank_text(from_idx):
+            j = from_idx
+            while j < n and _is_blank_for_empty_space(paragraphs[parsed[j]["index"]]):
+                j += 1
+            return paragraphs[parsed[j]["index"]].text.strip() if j < n else None
+
+        # Everything before the very first qualifying heading is treated as
+        # front matter (title page, "Задание" form, ...) -- STO 5.1
+        # conventionally lays these out with blank paragraphs for vertical
+        # positioning, so don't flag that. Position-based rather than
+        # page-number-based: a blank paragraph that itself *carries* a
+        # manual page break is numbered as being on the page *before* the
+        # break (the page it pushes content off of), so "page == 1" would
+        # wrongly exempt a break that lands on page 2 -- paragraph order is
+        # unambiguous either way.
+        front_matter_end = next(
+            (k for k, e in enumerate(parsed) if _is_new_page_worthy_heading(paragraphs[e["index"]].text.strip())),
+            n,
+        )
+
+        i = 0
+        while i < n:
+            entry = parsed[i]
+            paragraph = paragraphs[entry["index"]]
+            stripped = paragraph.text.strip()
+
+            if _is_blank_for_empty_space(paragraph):
+                run_start = i
+                while i < n and _is_blank_for_empty_space(paragraphs[parsed[i]["index"]]):
+                    i += 1
+                if run_start >= front_matter_end and not _is_new_page_worthy_heading(_next_nonblank_text(i) or ""):
+                    run_len = i - run_start
+                    first_entry = parsed[run_start]
+                    issues.append(Issue(
+                        "empty_space", "warning",
+                        f"Пустое пространство ({run_len} пуст. абзац{'ев' if run_len != 1 else ''}) "
+                        "допускается только непосредственно перед началом нового раздела "
+                        "(не подраздела) или структурного элемента (ВВЕДЕНИЕ, ЗАКЛЮЧЕНИЕ, "
+                        "СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ, ПРИЛОЖЕНИЕ и т.п.).",
+                        paragraph_index=first_entry["index"], page_number=first_entry["page_number"],
+                        excerpt="",
+                    ))
+                continue
+
+            if (
+                entry["has_page_break_before"]
+                and i >= front_matter_end
+                and not _is_new_page_worthy_heading(_next_nonblank_text(i + 1) or "")
+            ):
+                issues.append(Issue(
+                    "empty_space", "warning",
+                    f"Разрыв страницы после абзаца «{_excerpt(stripped, 60)}» допускается только "
+                    "непосредственно перед началом нового раздела (не подраздела) или "
+                    "структурного элемента.",
+                    paragraph_index=entry["index"], page_number=entry["page_number"],
+                    excerpt=_excerpt(stripped),
+                ))
+            i += 1
+
+    # 14. page_number_footer (document-level, best-effort) -- STO 4.2.1:
     # сквозная нумерация арабскими цифрами в середине нижней части листа.
     if enabled("page_number_footer"):
         try:
