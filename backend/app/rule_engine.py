@@ -7,7 +7,7 @@ See docx_parser.py for the page-numbering approximation used for
 
 import re
 
-from docx.shared import Cm, Pt
+from docx.shared import Cm, Emu, Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
 from docx.oxml.ns import qn
 
@@ -15,6 +15,7 @@ from .docx_parser import parse_paragraphs, compute_page_count, is_heading_style
 
 CM_TOLERANCE = Cm(0.05)
 INDENT_TOLERANCE = Cm(0.1)
+EXPECTED_INDENT = Cm(1.25)
 
 STRUCTURAL_TITLES = {
     "РЕФЕРАТ",
@@ -46,6 +47,18 @@ UNNUMBERED_ITEM_RE = re.compile(r"^([-–—•*])\s*(\S.*)$")
 # and a capital letter or digit. Used to flag items that read as more than
 # one sentence.
 MID_SENTENCE_BOUNDARY_RE = re.compile(r"[.!?]\s+[А-ЯA-ZЁ0-9]")
+
+# Figure caption (STO 6.1.5-6.1.10): "Рисунок 1", "Рисунок 1.12" (numbered
+# within a section), "Рисунок А.3" (numbered within appendix A), optionally
+# followed by a dash and a name: "Рисунок 1 – Название". The whole paragraph
+# text must match (a caption is its own paragraph, not embedded in running
+# text -- an in-text reference like "в соответствии с рисунком 1" uses a
+# lower-case "рисунком" and doesn't match).
+FIGURE_CAPTION_RE = re.compile(
+    r"^Рисунок\s+(?P<num>[А-ЯЁ]\.\d+(?:\.\d+)?|\d+(?:\.\d+)?)"
+    r"(?:\s*(?P<dash>\S+)\s*(?P<title>\S.*))?$"
+)
+CORRECT_CAPTION_DASH = "–"  # "–" en dash, per the STO's own examples
 
 
 def _excerpt(text, length=120):
@@ -131,6 +144,13 @@ def _resolve_line_spacing(paragraph, document):
     return None, None
 
 
+def _safe_float_close(value, target, tolerance=0.02):
+    try:
+        return abs(float(value) - target) < tolerance
+    except (TypeError, ValueError):
+        return False
+
+
 def _looks_like_structural_title(stripped_upper):
     if stripped_upper in STRUCTURAL_TITLES:
         return True
@@ -156,6 +176,156 @@ def _is_short_caption_like(text):
     return len(text.strip()) < 15
 
 
+def _parse_figure_caption(stripped):
+    """
+    If `stripped` is a figure-caption paragraph ("Рисунок 1", "Рисунок 1.12",
+    "Рисунок А.3 – Название"), return a dict describing it, else None.
+    - appendix_letter: the appendix letter ("А", "Б", ...) if this is an
+      appendix figure (STO 6.1.10), else None.
+    - parts: tuple of int number components, e.g. (1,), (1, 12).
+    - dash / title: the raw text between the number and the caption name, and
+      the name itself, or (None, None) if there's no name (STO 6.1.5: a
+      document with a single, unnamed figure is just "Рисунок 1").
+    """
+    m = FIGURE_CAPTION_RE.match(stripped)
+    if not m:
+        return None
+    num = m.group("num")
+    appendix_letter = None
+    number_part = num
+    if len(num) >= 2 and num[1] == "." and num[0].isalpha():
+        appendix_letter = num[0]
+        number_part = num[2:]
+    try:
+        parts = tuple(int(p) for p in number_part.split("."))
+    except ValueError:
+        return None
+    return {
+        "raw_num": num,
+        "appendix_letter": appendix_letter,
+        "parts": parts,
+        "dash": m.group("dash"),
+        "title": m.group("title"),
+    }
+
+
+def _figure_label(cap):
+    num_str = ".".join(str(x) for x in cap["parts"])
+    if cap["appendix_letter"]:
+        return f"{cap['appendix_letter']}.{num_str}"
+    return num_str
+
+
+SOFT_HYPHEN = "­"
+
+# Average glyph width for Times New Roman prose, as a fraction of the font
+# size -- a rough approximation (real width varies per character), used only
+# to *estimate* whether a caption will wrap onto more than one rendered line
+# (python-docx has no layout engine and can't know this for certain).
+AVG_CHAR_WIDTH_EM = 0.52
+
+
+def _usable_body_width_pt(document):
+    try:
+        section = document.sections[0]
+        # Length - Length returns a plain int (no .pt), not another Length --
+        # re-wrap before converting.
+        width = Emu(int(section.page_width) - int(section.left_margin) - int(section.right_margin))
+        return width.pt
+    except Exception:
+        return None
+
+
+def _caption_has_manual_line_break(paragraph):
+    """True if the paragraph contains an explicit line break (Shift+Enter,
+    <w:br/> with no type or type="textWrapping") -- a certain sign the
+    caption spans more than one line, as opposed to a page break."""
+    for run in paragraph.runs:
+        for br in run._r.findall(qn("w:br")):
+            if br.get(qn("w:type")) in (None, "textWrapping"):
+                return True
+    return False
+
+
+def _estimate_caption_is_multiline(paragraph, stripped, document):
+    """
+    Best-effort guess at whether a figure-caption paragraph actually wraps
+    onto more than one rendered line -- STO 6.1.9's single-line-spacing rule
+    only applies when it does. Returns True/False, or None if the estimate
+    is too close to call (in which case the caller should skip the spacing
+    check rather than risk a false positive/negative).
+    """
+    if _caption_has_manual_line_break(paragraph):
+        return True
+    usable_pt = _usable_body_width_pt(document)
+    if usable_pt is None:
+        return None
+    font_size = None
+    for run in paragraph.runs:
+        if run.text.strip():
+            font_size = _resolve_run_font_size(run, paragraph, document)
+            break
+    if font_size is None:
+        return None
+    avg_char_width_pt = font_size.pt * AVG_CHAR_WIDTH_EM
+    if avg_char_width_pt <= 0:
+        return None
+    max_chars = usable_pt / avg_char_width_pt
+    char_count = len(stripped)
+    if char_count <= max_chars * 0.85:
+        return False
+    if char_count >= max_chars * 1.15:
+        return True
+    return None
+
+
+def _find_preceding_image_entry(parsed, paragraphs, caption_index):
+    """
+    Walk backwards from the paragraph just before a figure caption, through
+    any blank spacer paragraphs, looking for the illustration it's captioning
+    (an inline/floating image, per STO 6.1.8 the caption sits directly under
+    it). Stops and returns None as soon as it hits real (non-blank) text
+    that isn't an image, since that means there's no image directly above
+    this caption to compare pages against.
+    """
+    j = caption_index - 1
+    while j >= 0:
+        prev_paragraph = paragraphs[parsed[j]["index"]]
+        if _paragraph_has_visual_content(prev_paragraph):
+            return parsed[j]
+        if prev_paragraph.text.strip():
+            return None
+        j -= 1
+    return None
+
+
+def _image_has_following_caption(parsed, paragraphs, image_index):
+    """
+    The reverse of _find_preceding_image_entry: from an image-bearing
+    paragraph, look at it (in case the image and its caption text share one
+    paragraph) and then forward through blank spacers for a "Рисунок N ..."
+    caption -- STO 6.1.8 requires every illustration to have one. Stops and
+    returns False as soon as it hits other real text or another image first,
+    since that means there's no caption directly under this one.
+    """
+    n = len(parsed)
+    j = image_index
+    first = True
+    while j < n:
+        para = paragraphs[parsed[j]["index"]]
+        stripped = para.text.strip()
+        if _parse_figure_caption(stripped) is not None:
+            return True
+        if not first:
+            if stripped:
+                return False
+            if _paragraph_has_visual_content(para):
+                return False
+        first = False
+        j += 1
+    return False
+
+
 def _is_skippable_for_body_rules(entry, text):
     """Skip headings / structural titles / short caption-like lines for
     justify / indent style rules (per STO 4.1.2 / 4.1.5)."""
@@ -167,6 +337,8 @@ def _is_skippable_for_body_rules(entry, text):
     if _looks_like_structural_title(stripped.upper()):
         return True
     if SECTION_HEADING_RE.match(stripped):
+        return True
+    if _parse_figure_caption(stripped) is not None:
         return True
     if _is_short_caption_like(stripped):
         return True
@@ -501,7 +673,6 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
 
     # 7. paragraph_indent
     if enabled("paragraph_indent"):
-        expected_indent = Cm(1.25)
         for entry in parsed:
             idx = entry["index"]
             paragraph = paragraphs[idx]
@@ -517,7 +688,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     excerpt=_excerpt(text),
                 ))
                 continue
-            if abs(indent - expected_indent) > INDENT_TOLERANCE:
+            if abs(indent - EXPECTED_INDENT) > INDENT_TOLERANCE:
                 actual_cm = round(indent / Cm(1), 2)
                 issues.append(Issue(
                     "paragraph_indent", "warning",
@@ -563,7 +734,12 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 ))
 
     # 9. section_heading_format -- STO 4.1.4-4.1.5: начинается с прописной
-    # буквы, без точки после номера и в конце, не подчёркнут.
+    # буквы, без точки после номера и в конце, не подчёркнут; 4.1.4/4.1.7:
+    # разделы, подразделы, пункты и подпункты записываются с абзацного
+    # отступа (красная строка), как обычный текст -- в отличие от заголовков
+    # структурных элементов (ВВЕДЕНИЕ, ЗАКЛЮЧЕНИЕ и т.п.), которые по 4.1.2
+    # центрируются и отступа не имеют; те не попадают в эту проверку, так
+    # как не начинаются с номера и не матчатся SECTION_HEADING_RE.
     if enabled("section_heading_format"):
         for entry in parsed:
             idx = entry["index"]
@@ -586,6 +762,12 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             first_alpha = next((ch for ch in rest if ch.isalpha()), None)
             if first_alpha and first_alpha.islower():
                 reasons.append("должен начинаться с прописной буквы")
+            indent = paragraph.paragraph_format.first_line_indent
+            if indent is None:
+                reasons.append("должен иметь абзацный отступ (красную строку) 1.25 см")
+            elif abs(indent - EXPECTED_INDENT) > INDENT_TOLERANCE:
+                actual_cm = round(indent / Cm(1), 2)
+                reasons.append(f"абзацный отступ (красная строка) должен быть 1.25 см, обнаружено {actual_cm} см")
             if reasons:
                 issues.append(Issue(
                     "section_heading_format", "warning",
@@ -677,7 +859,192 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                         excerpt=_excerpt(s2),
                     ))
 
-    # 12. ai_dash_suspicion -- длинное тире «—» (em dash) редко встречается в
+    # 12. figure_caption_format -- STO 6.1.3, 6.1.5-6.1.10: подрисуночная
+    # подпись ("Рисунок N – Название") располагается по центру страницы,
+    # наименование (при наличии) отделяется от номера тире «–» и начинается
+    # с прописной буквы, без точки в конце и без переноса слов; если подпись
+    # занимает несколько строк (оценивается приблизительно по ширине текста
+    # и размеру шрифта, т.к. python-docx не делает вёрстку), они печатаются
+    # через один (одинарный) междустрочный интервал, а не через полуторный,
+    # как остальной текст. Рисунки нумеруются сквозной нумерацией по
+    # document (или в пределах раздела: "1.12"), кроме рисунков в
+    # приложениях, у которых отдельная нумерация в пределах каждого
+    # приложения ("А.3", "Б.1", ...). На каждый рисунок должна быть ссылка в
+    # тексте, и сам рисунок должен располагаться после неё, а не раньше.
+    # Рисунок и его подпись обязаны быть на одной странице, и у каждой
+    # иллюстрации должна быть подпись.
+    if enabled("figure_caption_format"):
+        captions = []
+        for entry in parsed:
+            idx = entry["index"]
+            paragraph = paragraphs[idx]
+            stripped = paragraph.text.strip()
+            parsed_caption = _parse_figure_caption(stripped)
+            if parsed_caption is None:
+                continue
+            captions.append((entry, paragraph, stripped, parsed_caption))
+
+        for entry, paragraph, stripped, cap in captions:
+            idx = entry["index"]
+            reasons = []
+
+            if paragraph.alignment != WD_ALIGN_PARAGRAPH.CENTER:
+                reasons.append("подпись должна быть выровнена по центру страницы")
+
+            title = cap["title"]
+            dash = cap["dash"]
+            if dash is not None:
+                if dash != CORRECT_CAPTION_DASH:
+                    reasons.append(
+                        f"номер и название должны разделяться тире «{CORRECT_CAPTION_DASH}» "
+                        f"(обнаружено «{dash}»)"
+                    )
+                if title:
+                    if title.endswith("."):
+                        reasons.append("название рисунка не должно заканчиваться точкой")
+                    first_alpha = next((ch for ch in title if ch.isalpha()), None)
+                    if first_alpha and first_alpha.islower():
+                        reasons.append("название рисунка должно начинаться с прописной буквы")
+
+            if SOFT_HYPHEN in stripped:
+                reasons.append("перенос слов в наименовании рисунка не допускается")
+
+            # STO 6.1.8: the caption sits directly under its illustration --
+            # they must render on the same page, not be split by a page break.
+            if not _paragraph_has_visual_content(paragraph):
+                image_entry = _find_preceding_image_entry(parsed, paragraphs, idx)
+                if image_entry is not None and image_entry["page_number"] != entry["page_number"]:
+                    reasons.append(
+                        "рисунок и его подпись должны находиться на одной странице "
+                        f"(изображение на странице {image_entry['page_number']}, "
+                        f"подпись на странице {entry['page_number']})"
+                    )
+
+            # STO 6.1.9's "single interval" rule for the caption only applies
+            # when the caption actually spans more than one rendered line --
+            # for a single-line caption, its line-spacing setting has no
+            # visible effect either way, so don't flag it.
+            is_multiline = _estimate_caption_is_multiline(paragraph, stripped, document)
+            if is_multiline:
+                spacing, rule = _resolve_line_spacing(paragraph, document)
+                is_single = rule == WD_LINE_SPACING.SINGLE or (
+                    spacing is not None and _safe_float_close(spacing, 1.0)
+                )
+                if not is_single and (spacing is not None or rule is not None):
+                    reasons.append(
+                        "подпись занимает несколько строк — межстрочный интервал должен быть "
+                        "одинарным, а не полуторным"
+                    )
+
+            if reasons:
+                issues.append(Issue(
+                    "figure_caption_format", "warning",
+                    f"Подпись «{_excerpt(stripped, 60)}»: " + "; ".join(reasons) + ".",
+                    paragraph_index=idx, page_number=entry["page_number"],
+                    excerpt=_excerpt(stripped),
+                ))
+
+        # Numbering: sequential within the document (or within each section,
+        # for the "1.12" scheme), separately for each appendix letter.
+        main_captions = [(e, p, s, c) for e, p, s, c in captions if c["appendix_letter"] is None]
+        appendix_captions = [(e, p, s, c) for e, p, s, c in captions if c["appendix_letter"] is not None]
+
+        def _check_sequence(group, label_fn):
+            expected = 1
+            seen = set()
+            for e, p, s, c in group:
+                seq = c["parts"][-1]
+                if seq in seen:
+                    issues.append(Issue(
+                        "figure_caption_format", "warning",
+                        f"Подпись «{_excerpt(s, 60)}»: повторяющийся номер рисунка {label_fn(c)}.",
+                        paragraph_index=e["index"], page_number=e["page_number"],
+                        excerpt=_excerpt(s),
+                    ))
+                elif seq != expected:
+                    issues.append(Issue(
+                        "figure_caption_format", "warning",
+                        f"Подпись «{_excerpt(s, 60)}»: рисунки должны быть пронумерованы по порядку "
+                        f"(ожидался номер {expected}, обнаружен {label_fn(c)}).",
+                        paragraph_index=e["index"], page_number=e["page_number"],
+                        excerpt=_excerpt(s),
+                    ))
+                seen.add(seq)
+                expected = seq + 1
+
+        # Main body: either a flat sequence ("Рисунок 1", "Рисунок 2", ...) or
+        # numbered within each section ("Рисунок 1.12", "Рисунок 2.1", ...)
+        # per STO 6.1.6 -- group accordingly.
+        if any(len(c["parts"]) == 2 for _, _, _, c in main_captions):
+            by_section = {}
+            for e, p, s, c in main_captions:
+                section = c["parts"][0] if len(c["parts"]) == 2 else None
+                by_section.setdefault(section, []).append((e, p, s, c))
+            for section, group in by_section.items():
+                _check_sequence(group, lambda c: ".".join(str(x) for x in c["parts"]))
+        else:
+            _check_sequence(main_captions, lambda c: str(c["parts"][-1]))
+
+        by_appendix = {}
+        for e, p, s, c in appendix_captions:
+            by_appendix.setdefault(c["appendix_letter"], []).append((e, p, s, c))
+        for letter, group in by_appendix.items():
+            _check_sequence(group, lambda c: f"{c['appendix_letter']}.{c['parts'][-1]}")
+
+        # STO 6.1.3/6.1.7: every illustration must be referenced somewhere in
+        # the running text ("в соответствии с рисунком 1...", "на рисунке
+        # 1.12", "рисунок А.3 иллюстрирует..."), and must be placed
+        # immediately after the text where it's first mentioned -- so that
+        # first mention should come *before* the caption in document order,
+        # not after.
+        caption_paragraph_indices = {e["index"] for e, _, _, _ in captions}
+        for entry, paragraph, stripped, cap in captions:
+            idx = entry["index"]
+            label = _figure_label(cap)
+            ref_re = re.compile(r"\bрисун\w*\s+" + re.escape(label) + r"\b", re.IGNORECASE)
+            first_ref_idx = None
+            for other_entry in parsed:
+                other_idx = other_entry["index"]
+                if other_idx in caption_paragraph_indices:
+                    continue
+                if ref_re.search(paragraphs[other_idx].text):
+                    first_ref_idx = other_idx
+                    break
+            if first_ref_idx is None:
+                issues.append(Issue(
+                    "figure_caption_format", "warning",
+                    f"Рисунок {label}: в тексте документа нет ссылки на этот рисунок "
+                    f"(например, «в соответствии с рисунком {label}»).",
+                    paragraph_index=idx, page_number=entry["page_number"],
+                    excerpt=_excerpt(stripped),
+                ))
+            elif first_ref_idx > idx:
+                issues.append(Issue(
+                    "figure_caption_format", "warning",
+                    f"Рисунок {label}: иллюстрация расположена раньше своего первого упоминания "
+                    "в тексте -- она должна располагаться непосредственно после текста, в "
+                    "котором упоминается впервые.",
+                    paragraph_index=idx, page_number=entry["page_number"],
+                    excerpt=_excerpt(stripped),
+                ))
+
+        # STO 6.1.8: every illustration must have a caption ("Рисунок N ...").
+        # Walk every image-bearing paragraph and check it has one directly
+        # under it (or shares its own paragraph with one).
+        for entry in parsed:
+            idx = entry["index"]
+            paragraph = paragraphs[idx]
+            if not _paragraph_has_visual_content(paragraph):
+                continue
+            if not _image_has_following_caption(parsed, paragraphs, idx):
+                issues.append(Issue(
+                    "figure_caption_format", "warning",
+                    "У иллюстрации отсутствует подпись «Рисунок N – Название» под ней.",
+                    paragraph_index=idx, page_number=entry["page_number"],
+                    excerpt=_excerpt(paragraph.text),
+                ))
+
+    # 13. ai_dash_suspicion -- длинное тире «—» (em dash) редко встречается в
     # текстах, набранных вручную в Word (обычная раскладка не даёт его без
     # автозамены), но регулярно появляется в тексте, сгенерированном
     # нейросетями. Не входит в СТО, это отдельная эвристика.
@@ -696,7 +1063,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     excerpt=_excerpt(text),
                 ))
 
-    # 13. empty_space -- пустые абзацы и ручные разрывы страниц не должны
+    # 14. empty_space -- пустые абзацы и ручные разрывы страниц не должны
     # использоваться, кроме как непосредственно перед началом нового
     # раздела верхнего уровня (не подраздела) или структурного элемента
     # (ВВЕДЕНИЕ, ЗАКЛЮЧЕНИЕ, СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ, ПРИЛОЖЕНИЕ и
@@ -763,7 +1130,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 ))
             i += 1
 
-    # 14. page_number_footer (document-level, best-effort) -- STO 4.2.1:
+    # 15. page_number_footer (document-level, best-effort) -- STO 4.2.1:
     # сквозная нумерация арабскими цифрами в середине нижней части листа.
     if enabled("page_number_footer"):
         try:
