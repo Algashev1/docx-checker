@@ -98,5 +98,7 @@ class Issue(Base):
     paragraph_index = Column(Integer, default=-1)
     page_number = Column(Integer, nullable=True)
     excerpt = Column(Text, default="")
+    ignored = Column(Boolean, nullable=False, default=False, server_default="0")
+    ignored_at = Column(DateTime, nullable=True)
 
     check_run = relationship("CheckRun", back_populates="issues")

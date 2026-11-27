@@ -66,6 +66,11 @@ export const api = {
   runCheck: (payload) => request('/checks', { method: 'POST', body: payload }),
   listChecks: (all = false) => request(`/checks${all ? '?all=true' : ''}`),
   getCheck: (id) => request(`/checks/${id}`),
+  setIssueIgnored: (checkId, issueId, ignored) =>
+    request(`/checks/${checkId}/issues/${issueId}`, {
+      method: 'PATCH',
+      body: { ignored },
+    }),
   getCommentedDocx: async (id) => {
     const token = getToken();
     const headers = token ? { Authorization: `Bearer ${token}` } : {};

@@ -30,3 +30,13 @@ def run_light_migrations():
         if "pdf_path" not in existing:
             conn.execute(text("ALTER TABLE documents ADD COLUMN pdf_path VARCHAR"))
             conn.commit()
+
+        issue_columns = {row[1] for row in conn.execute(text("PRAGMA table_info(issues)"))}
+        if "ignored" not in issue_columns:
+            conn.execute(text(
+                "ALTER TABLE issues ADD COLUMN ignored BOOLEAN NOT NULL DEFAULT 0"
+            ))
+            conn.commit()
+        if "ignored_at" not in issue_columns:
+            conn.execute(text("ALTER TABLE issues ADD COLUMN ignored_at DATETIME"))
+            conn.commit()

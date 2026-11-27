@@ -353,6 +353,50 @@ body {
   color: var(--color-muted);
 }
 
+.issue-card.ignored {
+  opacity: 0.7;
+  background: #f7f7f7;
+  border-style: dashed;
+}
+
+.issue-actions {
+  margin-top: 8px;
+}
+
+.link-button {
+  border: 0;
+  padding: 0;
+  background: none;
+  color: var(--color-primary);
+  font: inherit;
+  font-size: 0.8rem;
+  cursor: pointer;
+  text-decoration: underline;
+}
+
+.link-button:disabled {
+  opacity: 0.5;
+  cursor: default;
+}
+
+.ignored-issues {
+  margin-top: 18px;
+  padding-top: 12px;
+  border-top: 1px solid var(--color-border);
+}
+
+.ignored-issues summary {
+  cursor: pointer;
+  font-weight: 600;
+  font-size: 0.85rem;
+  color: var(--color-muted);
+}
+
+.ignored-hint {
+  margin: 8px 0;
+  font-size: 0.78rem;
+}
+
 .badge {
   display: inline-block;
   padding: 2px 8px;

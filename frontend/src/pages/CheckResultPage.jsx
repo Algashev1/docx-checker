@@ -15,6 +15,8 @@ export default function CheckResultPage() {
   const [pdfUnavailable, setPdfUnavailable] = useState(false);
   const [downloadingComments, setDownloadingComments] = useState(false);
   const [downloadError, setDownloadError] = useState('');
+  const [updatingIssueId, setUpdatingIssueId] = useState(null);
+  const [actionError, setActionError] = useState('');
   const handlePdfUnavailable = useCallback(() => setPdfUnavailable(true), []);
 
   useEffect(() => {
@@ -31,8 +33,11 @@ export default function CheckResultPage() {
   if (!data) return <div className="page-loading">Загрузка результата…</div>;
 
   const { check_run, issues, paragraphs, document_filename, ruleset_name, document_pagination_method } = data;
-  const issuesById = Object.fromEntries(issues.map((i) => [i.id, i]));
-  const ok = check_run.result === 'ok';
+  const activeIssues = issues.filter((issue) => !issue.ignored);
+  const ignoredIssues = issues.filter((issue) => issue.ignored);
+  const issuesById = Object.fromEntries(activeIssues.map((i) => [i.id, i]));
+  const allIgnored = activeIssues.length === 0 && ignoredIssues.length > 0;
+  const ok = activeIssues.length === 0;
 
   function scrollToParagraph(paragraphIndex) {
     setHighlighted(paragraphIndex);
@@ -74,6 +79,60 @@ export default function CheckResultPage() {
     }
   }
 
+  async function toggleIssueIgnored(issue) {
+    setUpdatingIssueId(issue.id);
+    setActionError('');
+    try {
+      const updated = await api.setIssueIgnored(id, issue.id, !issue.ignored);
+      setData(updated);
+    } catch (err) {
+      setActionError(err.message);
+    } finally {
+      setUpdatingIssueId(null);
+    }
+  }
+
+  function renderIssue(issue) {
+    return (
+      <div
+        key={issue.id}
+        id={`issue-${issue.id}`}
+        className={`issue-card${issue.id === selectedIssueId ? ' selected' : ''}${issue.ignored ? ' ignored' : ''}`}
+        onClick={() => {
+          setSelectedIssueId(issue.id);
+          if (issue.paragraph_index >= 0) scrollToParagraph(issue.paragraph_index);
+        }}
+      >
+        <div className="issue-rule">
+          <span className={`badge ${issue.severity}`}>{SEVERITY_LABEL[issue.severity]}</span>{' '}
+          {issue.rule_code}
+        </div>
+        <div className="issue-message">{issue.message}</div>
+        <div className="issue-meta">
+          {issue.page_number != null ? (
+            <>Страница {issue.page_number}</>
+          ) : (
+            <span className="badge doc-level">весь документ</span>
+          )}
+          {issue.excerpt && <> · «{issue.excerpt}»</>}
+        </div>
+        <div className="issue-actions">
+          <button
+            type="button"
+            className="link-button"
+            disabled={updatingIssueId === issue.id}
+            onClick={(event) => {
+              event.stopPropagation();
+              toggleIssueIgnored(issue);
+            }}
+          >
+            {issue.ignored ? 'Вернуть в проверку' : 'Не считать ошибкой'}
+          </button>
+        </div>
+      </div>
+    );
+  }
+
   return (
     <div>
       <h1>Результат проверки</h1>
@@ -90,7 +149,11 @@ export default function CheckResultPage() {
       </p>
 
       {ok ? (
-        <div className="result-banner ok">Всё хорошо, ошибок не найдено.</div>
+        <div className="result-banner ok">
+          {allIgnored
+            ? 'Все замечания исключены из проверки.'
+            : 'Всё хорошо, ошибок не найдено.'}
+        </div>
       ) : (
         <div className="result-banner issues">
           Найдено {check_run.summary.errors || 0} ошибок, {check_run.summary.warnings || 0}{' '}
@@ -98,7 +161,7 @@ export default function CheckResultPage() {
         </div>
       )}
 
-      {issues.length > 0 && (
+      {activeIssues.length > 0 && (
         <div className="result-actions">
           <button
             type="button"
@@ -111,6 +174,7 @@ export default function CheckResultPage() {
           {downloadError && <span className="download-error">{downloadError}</span>}
         </div>
       )}
+      {actionError && <div className="download-error">{actionError}</div>}
 
       <div className="result-columns">
         <div className="document-view">
@@ -136,33 +200,27 @@ export default function CheckResultPage() {
         </div>
 
         <div className="issues-panel">
-          <h3>Список замечаний ({issues.length})</h3>
-          {issues.length === 0 && <p className="muted">Замечаний нет.</p>}
-          {issues.map((issue) => (
-            <div
-              key={issue.id}
-              id={`issue-${issue.id}`}
-              className={`issue-card${issue.id === selectedIssueId ? ' selected' : ''}`}
-              onClick={() => {
-                setSelectedIssueId(issue.id);
-                if (issue.paragraph_index >= 0) scrollToParagraph(issue.paragraph_index);
-              }}
-            >
-              <div className="issue-rule">
-                <span className={`badge ${issue.severity}`}>{SEVERITY_LABEL[issue.severity]}</span>{' '}
-                {issue.rule_code}
-              </div>
-              <div className="issue-message">{issue.message}</div>
-              <div className="issue-meta">
-                {issue.page_number != null ? (
-                  <>Страница {issue.page_number}</>
-                ) : (
-                  <span className="badge doc-level">весь документ</span>
-                )}
-                {issue.excerpt && <> · «{issue.excerpt}»</>}
-              </div>
-            </div>
-          ))}
+          <h3>Список замечаний ({activeIssues.length})</h3>
+          {activeIssues.length === 0 && (
+            <p className="muted">
+              {ignoredIssues.length > 0
+                ? 'Все замечания исключены.'
+                : 'Замечаний нет.'}
+            </p>
+          )}
+          {activeIssues.map(renderIssue)}
+
+          {ignoredIssues.length > 0 && (
+            <details className="ignored-issues">
+              <summary>
+                Исключённые замечания ({ignoredIssues.length})
+              </summary>
+              <p className="muted ignored-hint">
+                Они не подсвечиваются в документе и не попадают в DOCX с комментариями.
+              </p>
+              {ignoredIssues.map(renderIssue)}
+            </details>
+          )}
         </div>
       </div>
     </div>

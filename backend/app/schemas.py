@@ -118,9 +118,15 @@ class IssueOut(BaseModel):
     paragraph_index: int
     page_number: Optional[int]
     excerpt: str
+    ignored: bool = False
+    ignored_at: Optional[datetime.datetime] = None
 
     class Config:
         from_attributes = True
+
+
+class IssueIgnoreRequest(BaseModel):
+    ignored: bool = True
 
 
 class CheckRunOut(BaseModel):

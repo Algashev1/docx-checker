@@ -18,6 +18,8 @@ def _paragraphs_with_issue_ids(parsed, issues_with_ids):
     """issues_with_ids: list of (issue_row) with .id and .paragraph_index"""
     by_para = {}
     for iss in issues_with_ids:
+        if getattr(iss, "ignored", False):
+            continue
         if iss.paragraph_index is not None and iss.paragraph_index >= 0:
             by_para.setdefault(iss.paragraph_index, []).append(iss.id)
     return [
@@ -168,9 +170,12 @@ def download_commented_docx(
     if not doc_row or not os.path.exists(doc_row.stored_path):
         raise HTTPException(status_code=404, detail="Исходный документ не найден")
 
-    issue_rows = db.query(models.Issue).filter(models.Issue.check_run_id == run.id).all()
+    issue_rows = db.query(models.Issue).filter(
+        models.Issue.check_run_id == run.id,
+        models.Issue.ignored.is_(False),
+    ).all()
     if not issue_rows:
-        raise HTTPException(status_code=400, detail="В этой проверке нет замечаний")
+        raise HTTPException(status_code=400, detail="В этой проверке нет активных замечаний")
 
     rules = db.query(models.Rule).filter(models.Rule.rule_set_id == run.ruleset_id).all()
     rule_names = {rule.code: rule.name for rule in rules}
@@ -210,6 +215,22 @@ def download_commented_docx(
     )
 
 
+def _check_detail(run: models.CheckRun, db: Session) -> schemas.CheckRunDetailOut:
+    doc_row = db.query(models.Document).filter(models.Document.id == run.document_id).first()
+    ruleset = db.query(models.RuleSet).filter(models.RuleSet.id == run.ruleset_id).first()
+    issue_rows = db.query(models.Issue).filter(models.Issue.check_run_id == run.id).all()
+    parsed = doc_row.paragraphs_json if doc_row else []
+    paragraphs_out = _paragraphs_with_issue_ids(parsed, issue_rows)
+    return schemas.CheckRunDetailOut(
+        check_run=schemas.CheckRunOut.model_validate(run),
+        issues=[schemas.IssueOut.model_validate(r) for r in issue_rows],
+        paragraphs=paragraphs_out,
+        document_filename=doc_row.original_filename if doc_row else "?",
+        ruleset_name=ruleset.name if ruleset else "?",
+        document_pagination_method=doc_row.pagination_method if doc_row else "heuristic",
+    )
+
+
 @router.get("/{check_id}", response_model=schemas.CheckRunDetailOut)
 def get_check(
     check_id: int,
@@ -221,19 +242,48 @@ def get_check(
         raise HTTPException(status_code=404, detail="Проверка не найдена")
     if run.requested_by != current_user.id and current_user.role != "admin":
         raise HTTPException(status_code=403, detail="Нет доступа к этой проверке")
+    return _check_detail(run, db)
 
-    doc_row = db.query(models.Document).filter(models.Document.id == run.document_id).first()
-    ruleset = db.query(models.RuleSet).filter(models.RuleSet.id == run.ruleset_id).first()
-    issue_rows = db.query(models.Issue).filter(models.Issue.check_run_id == run.id).all()
 
-    parsed = doc_row.paragraphs_json if doc_row else []
-    paragraphs_out = _paragraphs_with_issue_ids(parsed, issue_rows)
+@router.patch("/{check_id}/issues/{issue_id}", response_model=schemas.CheckRunDetailOut)
+def set_issue_ignored(
+    check_id: int,
+    issue_id: int,
+    payload: schemas.IssueIgnoreRequest,
+    current_user: models.User = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    run = db.query(models.CheckRun).filter(models.CheckRun.id == check_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Проверка не найдена")
+    if run.requested_by != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Нет доступа к этой проверке")
 
-    return schemas.CheckRunDetailOut(
-        check_run=schemas.CheckRunOut.model_validate(run),
-        issues=[schemas.IssueOut.model_validate(r) for r in issue_rows],
-        paragraphs=paragraphs_out,
-        document_filename=doc_row.original_filename if doc_row else "?",
-        ruleset_name=ruleset.name if ruleset else "?",
-        document_pagination_method=doc_row.pagination_method if doc_row else "heuristic",
-    )
+    issue = db.query(models.Issue).filter(
+        models.Issue.id == issue_id,
+        models.Issue.check_run_id == run.id,
+    ).first()
+    if not issue:
+        raise HTTPException(status_code=404, detail="Замечание не найдено")
+
+    issue.ignored = payload.ignored
+    issue.ignored_at = models.utcnow() if payload.ignored else None
+    db.flush()
+
+    active = db.query(models.Issue).filter(
+        models.Issue.check_run_id == run.id,
+        models.Issue.ignored.is_(False),
+    ).all()
+    summary = {"errors": 0, "warnings": 0, "info": 0}
+    for active_issue in active:
+        if active_issue.severity == "error":
+            summary["errors"] += 1
+        elif active_issue.severity == "warning":
+            summary["warnings"] += 1
+        else:
+            summary["info"] += 1
+    run.summary = summary
+    run.result = "ok" if not active else "has_issues"
+    db.commit()
+    db.refresh(run)
+    return _check_detail(run, db)
