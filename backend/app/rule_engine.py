@@ -116,7 +116,7 @@ WHERE_RE = re.compile(r"^где\b", re.IGNORECASE)
 # wording/order is not fixed by the template, so check the required facts
 # (pages, figures, tables, sources) rather than one exact phrase.
 REFERAT_VOLUME_PATTERNS = (
-    r"\d+\s*(?:с\.|стр\.|страниц\w*)",
+    r"\d+\s*(?:с\.|с(?:[,;]|\s|$)|стр\.|страниц\w*)",
     r"\d+\s*(?:рисун\w*|рис\.)",
     r"\d+\s*(?:таблиц\w*|табл\.)",
     r"\d+\s*(?:источник\w*)",
@@ -542,7 +542,12 @@ def _build_skip_indices(parsed):
     if structural:
         skip.update(range(structural[0]))
 
-    for heading in ("СОДЕРЖАНИЕ", "ОГЛАВЛЕНИЕ", "СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ"):
+    for heading in (
+        "СОДЕРЖАНИЕ",
+        "ОГЛАВЛЕНИЕ",
+        "СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ",
+        "ОПРЕДЕЛЕНИЯ, ОБОЗНАЧЕНИЯ И СОКРАЩЕНИЯ",
+    ):
         for i, e in enumerate(parsed):
             if (e.get("text") or "").strip().upper() != heading:
                 continue
@@ -677,6 +682,26 @@ def _get_numpr(paragraph):
     return (numPr.numId.val, ilvl)
 
 
+def _looks_like_proper_name_start(text):
+    """A list item may legitimately start with a product/class/command name."""
+    text = (text or "").lstrip()
+    if not text:
+        return False
+    if text[0] in "«\"'":
+        return True
+    first = text.split()[0]
+    if first and first[0].isascii() and first[0].isupper():
+        return True  # Draw.io, EPE, Python, ...
+    if len(first) >= 2 and first.isupper():
+        return True  # API, SQL, ...
+    if any(ch.isupper() for ch in first[1:]):
+        return True  # CamelCase class names, УзелЭлектросети
+    # "Электросеть – корневой класс..." is a defined term.
+    if re.match(r"^[А-ЯЁ][^.!?]{0,80}\s[–-]\s", text):
+        return True
+    return False
+
+
 def _classify_list_item(entry, paragraph, stripped, numbering_map):
     """
     Return (kind, marker, body) if this paragraph looks like a list item,
@@ -709,9 +734,12 @@ def _classify_list_item(entry, paragraph, stripped, numbering_map):
                 marker = ")" if lvl_text.rstrip().endswith(")") else "."
                 return ("numbered", marker, stripped)
             if num_fmt == "bullet":
-                # Word bullet libraries use "-", "–" or the Unicode minus
-                # sign "−"; all three are visually a dash and are accepted.
-                marker = "-" if lvl_text.strip() in ("-", "–", "−") else "•"
+                # Word bullet libraries use "-", "–", "‒", the Unicode minus
+                # "−" and private-use dash glyphs; all are visually a dash and
+                # are accepted. A real bullet "•" is still reported.
+                marker = "-" if lvl_text.strip() in {
+                    "-", "–", "—", "‒", "−", "﹣", "－", "\uf02d", "\uf0b7",
+                } else "•"
                 return ("unnumbered", marker, stripped)
             return None  # lowerLetter/upperRoman/... -- not covered here
         # numPr present but format unresolved (unusual/corrupt numbering.xml)
@@ -819,6 +847,35 @@ def _cell_is_empty(cell):
     return True
 
 
+def _is_layout_table(table):
+    """A 1-row table with one non-empty cell is a formula/object container."""
+    unique_cells = list(_unique_table_cells(table))
+    nonempty = [cell for _, _, cell in unique_cells if not _cell_is_empty(cell)]
+    return len(table.rows) <= 1 and len(nonempty) <= 1
+
+
+def _previous_block_is_formula_table(document, paragraph_index):
+    paragraphs = document.paragraphs
+    paragraph_paths = _paragraph_path_map(paragraphs)
+    blocks = list(_iter_body_blocks(document))
+    target = None
+    for i, (kind, obj) in enumerate(blocks):
+        if kind == "p" and _paragraph_index(paragraph_paths, obj) == paragraph_index:
+            target = i
+            break
+    if target is None:
+        return False
+    for j in range(target - 1, -1, -1):
+        kind, obj = blocks[j]
+        if kind == "p":
+            if not obj.text.strip():
+                continue
+            return False
+        if kind == "tbl":
+            return _is_layout_table(obj)
+    return False
+
+
 def _row_texts(table, row_index=0):
     """Texts of a table row, one per real (non-merged) cell."""
     if not table.rows or row_index >= len(table.rows):
@@ -923,6 +980,13 @@ def _paragraph_is_code(paragraph, document):
     """
     style_name = (paragraph.style.name if paragraph.style is not None else "").lower()
     if any(marker in style_name for marker in CODE_STYLE_MARKERS):
+        return True
+    text = paragraph.text.strip()
+    if re.search(
+        r"\b(SELECT|FROM|WHERE|JOIN|ORDINALITY|FILTER|GROUP\s+BY|ORDER\s+BY)\b",
+        text,
+        re.IGNORECASE,
+    ) and not text.endswith((".", "!", "?")):
         return True
     runs = [run for run in paragraph.runs if run.text and run.text.strip()]
     if not runs:
@@ -1070,16 +1134,18 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
 
     paragraphs = document.paragraphs
     skip = _build_skip_indices(parsed)
-    formula_indices = {
-        entry["index"]
-        for entry in parsed
-        if entry["index"] not in skip and _is_formula_paragraph(paragraphs[entry["index"]])
-    }
     code_indices = {
         entry["index"]
         for entry in parsed
         if entry["index"] not in skip
         and _paragraph_is_code(paragraphs[entry["index"]], document)
+    }
+    formula_indices = {
+        entry["index"]
+        for entry in parsed
+        if entry["index"] not in skip
+        and entry["index"] not in code_indices
+        and _is_formula_paragraph(paragraphs[entry["index"]])
     }
     body_skip = (
         skip
@@ -1465,7 +1531,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 if multi:
                     if first_alpha and first_alpha.islower():
                         reasons.append("пункт списка из нескольких предложений должен начинаться с прописной буквы")
-                elif first_alpha and first_alpha.isupper():
+                elif first_alpha and first_alpha.isupper() and not _looks_like_proper_name_start(body_stripped):
                     reasons.append(
                         "предложение в пункте списка должно начинаться с маленькой буквы, "
                         "если это не имя собственное"
@@ -2240,9 +2306,14 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             pid = block_para[bi]
             if pid is not None and pid in skip:
                 continue
+            unique_cells = list(_unique_table_cells(obj))
+            if _is_layout_table(obj):
+                # A 1x3 layout table with one "(1)" cell is a formula/object
+                # container, not a data table.
+                continue
             empty_cells = [
                 (row + 1, col + 1)
-                for row, col, cell in _unique_table_cells(obj)
+                for row, col, cell in unique_cells
                 if _cell_is_empty(cell)
             ]
             if empty_cells:
@@ -2346,7 +2417,10 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             ):
                 reasons.append("после формулы должна быть свободная строка")
 
-            if "*" in text or "•" in text:
+            if re.search(
+                r"(?<=[0-9A-Za-zА-Яа-я])\s*[*•]\s*(?=[0-9A-Za-zА-Я(])",
+                text,
+            ):
                 reasons.append("знаки умножения «*» и «•» не применяются")
 
             if not _paragraph_has_math(paragraph) and "=" in text:
@@ -2449,12 +2523,30 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             reasons = []
             if ":" in text[:40]:
                 reasons.append("после «где» не ставится двоеточие")
-            if "*" in text or "•" in text:
+            if re.search(
+                r"(?<=[0-9A-Za-zА-Яа-я])\s*[*•]\s*(?=[0-9A-Za-zА-Я(])",
+                text,
+            ):
                 reasons.append("знаки умножения «*» и «•» не применяются")
             j = i - 1
-            while j >= 0 and _is_blank_for_empty_space(paragraphs[parsed[j]["index"]]):
+            while j >= 0:
+                prev_index = parsed[j]["index"]
+                if (
+                    prev_index in formula_indices
+                    or _paragraph_has_math(paragraphs[prev_index])
+                    or _paragraph_has_visual_content(paragraphs[prev_index])
+                ):
+                    break
+                if not _is_blank_for_empty_space(paragraphs[prev_index]):
+                    break
                 j -= 1
-            if j < 0 or parsed[j]["index"] not in formula_indices:
+            prev_is_formula_table = _previous_block_is_formula_table(document, idx)
+            if j < 0 or (
+                not prev_is_formula_table
+                and parsed[j]["index"] not in formula_indices
+                and not _paragraph_has_math(paragraphs[parsed[j]["index"]])
+                and not _paragraph_has_visual_content(paragraphs[parsed[j]["index"]])
+            ):
                 reasons.append("пояснения «где» должны идти после формулы")
             if reasons:
                 issues.append(Issue(
@@ -2616,40 +2708,58 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             numbers = {}
             expected = 1
             years = []
+            ordinal = 0
             for entry, text in entries:
+                if re.match(r"^(?:https?://|www\.|doi:|URL:)", text, re.IGNORECASE):
+                    # A URL/DOI line is a continuation of the previous source,
+                    # not a separate bibliography entry.
+                    continue
+                ordinal += 1
                 m = SOURCE_ENTRY_RE.match(text)
+                auto_numbered = False
                 if not m:
-                    # A paragraph without a number is only treated as a
-                    # malformed source if it actually looks bibliographic;
-                    # otherwise it's an instruction/example line.
-                    if (
+                    # Word can generate the source numbers itself; then the
+                    # text has no leading number and the list uses numPr.
+                    if _get_numpr(paragraphs[entry["index"]]) is not None and (
                         SOURCE_YEAR_RE.search(text)
                         or "[Текст]" in text
                         or "//" in text
                     ):
-                        issues.append(Issue(
-                            "source_format", "warning",
-                            f"Источник «{_excerpt(text, 60)}» должен начинаться с порядкового номера.",
-                            paragraph_index=entry["index"], page_number=entry["page_number"],
-                            excerpt=_excerpt(text),
-                        ))
-                    continue
-                number = int(m.group("num"))
-                if m.group("sep"):
+                        number = ordinal
+                        auto_numbered = True
+                    else:
+                        # A paragraph without a number is only treated as a
+                        # malformed source if it actually looks bibliographic;
+                        # otherwise it's an instruction/example line.
+                        if (
+                            SOURCE_YEAR_RE.search(text)
+                            or "[Текст]" in text
+                            or "//" in text
+                        ):
+                            issues.append(Issue(
+                                "source_format", "warning",
+                                f"Источник «{_excerpt(text, 60)}» должен начинаться с порядкового номера.",
+                                paragraph_index=entry["index"], page_number=entry["page_number"],
+                                excerpt=_excerpt(text),
+                            ))
+                        continue
+                else:
+                    number = int(m.group("num"))
+                if m is not None and m.group("sep"):
                     issues.append(Issue(
                         "source_format", "warning",
                         f"Источник «{_excerpt(text, 60)}»: номер источника пишется без точки.",
                         paragraph_index=entry["index"], page_number=entry["page_number"],
                         excerpt=_excerpt(text),
                     ))
-                if number in numbers:
+                if not auto_numbered and number in numbers:
                     issues.append(Issue(
                         "source_format", "warning",
                         f"Источник «{_excerpt(text, 60)}»: повторяющийся номер {number}.",
                         paragraph_index=entry["index"], page_number=entry["page_number"],
                         excerpt=_excerpt(text),
                     ))
-                elif number != expected:
+                elif not auto_numbered and number != expected:
                     issues.append(Issue(
                         "source_format", "warning",
                         f"Источник «{_excerpt(text, 60)}»: источники должны быть "
@@ -2671,6 +2781,10 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                         excerpt=_excerpt(text),
                     ))
 
+                if auto_numbered:
+                    # The numbering/hanging indent comes from Word, not from
+                    # the paragraph's firstLine setting.
+                    continue
                 indent = effective_first_line_indent(paragraphs[entry["index"]])
                 if indent is None:
                     issues.append(Issue(
@@ -2689,11 +2803,25 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     ))
 
             references = []
-            for entry in parsed:
-                idx = entry["index"]
-                if idx in skip or start <= idx < end:
-                    continue
-                for match in SOURCE_REF_RE.finditer(entry.get("text") or ""):
+            paragraph_paths = _paragraph_path_map(paragraphs)
+            last_para_idx = None
+            for kind, obj in _iter_body_blocks(document):
+                if kind == "p":
+                    idx = _paragraph_index(paragraph_paths, obj)
+                    if idx is None:
+                        continue
+                    last_para_idx = idx
+                    if idx in skip or start <= idx < end:
+                        continue
+                    text = obj.text
+                else:
+                    idx = last_para_idx
+                    if idx is None or idx in skip or start <= idx < end:
+                        continue
+                    text = " ".join(
+                        cell.text for row in obj.rows for cell in row.cells
+                    )
+                for match in SOURCE_REF_RE.finditer(text):
                     references.append((idx, int(match.group("num"))))
 
             referenced = {number for _, number in references}

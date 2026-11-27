@@ -299,6 +299,13 @@ class ListTests(EngineTestCase):
         doc.add_paragraph("- последний пункт.")
         self.assert_issue(doc, "list_item_format", "абзацный отступ")
 
+    def test_proper_name_at_start_is_allowed(self):
+        doc = make_doc()
+        doc.add_paragraph("Инструменты:")
+        self._item(doc, "- Python - язык программирования;")
+        self._item(doc, "- Draw.io - редактор диаграмм.")
+        self.assert_no_issue(doc, "list_item_format")
+
 
 class DashTests(EngineTestCase):
     def test_en_dash_inside_word_is_flagged(self):
@@ -748,6 +755,16 @@ class FormulaTests(EngineTestCase):
         doc.add_paragraph("где: t — время, с.")
         self.assert_issue(doc, "formula_format", "двоеточие")
 
+    def test_star_in_symbol_name_is_not_multiplication(self):
+        doc = make_doc()
+        doc.add_paragraph("По формуле (1).")
+        doc.add_paragraph("")
+        self._formula(doc)
+        doc.add_paragraph("")
+        doc.add_paragraph("где θ* — выбранные значения параметров.")
+        found = self.issues(doc, "formula_format")
+        self.assertNotIn("знаки умножения", self.messages(found))
+
     def test_formula_reference_is_required(self):
         doc = make_doc()
         doc.add_paragraph("")
@@ -781,6 +798,23 @@ class FormulaTests(EngineTestCase):
         paragraph = doc.add_paragraph("где t — время, с.")
         paragraph.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
         paragraph._p.append(OxmlElement("m:oMath"))
+        self.assert_no_issue(doc, "formula_format")
+
+    def test_where_explanation_after_empty_formula_and_blank_line(self):
+        doc = make_doc()
+        doc.add_paragraph("Формула приведена ниже.")
+        doc.add_paragraph("")
+        formula = doc.add_paragraph()
+        formula.alignment = WD_ALIGN_PARAGRAPH.CENTER
+        formula._p.append(OxmlElement("m:oMath"))
+        doc.add_paragraph("")
+        doc.add_paragraph("где t — время, с.")
+        found = self.issues(doc, "formula_format")
+        self.assertNotIn("должны идти после формулы", self.messages(found))
+
+    def test_sql_line_is_not_a_formula(self):
+        doc = make_doc()
+        add_body(doc, "WHERE word_similarity(tk.tok, d.w) >= 0.6) AS nhit,")
         self.assert_no_issue(doc, "formula_format")
 
     def test_formula_with_math_tabs_and_number_is_centered(self):
@@ -869,6 +903,14 @@ class ReferatTests(EngineTestCase):
         self._referat(
             doc,
             volume="Объём отчёта: 42 страницы, 5 рисунков, 3 таблицы, 14 источников.",
+        )
+        self.assert_no_issue(doc, "referat_format")
+
+    def test_volume_line_without_dot_after_pages_is_allowed(self):
+        doc = make_doc()
+        self._referat(
+            doc,
+            volume="Отчёт: 55 с, 6 рисунков, 2 таблицы, 12 источников, 0 приложений",
         )
         self.assert_no_issue(doc, "referat_format")
 
@@ -1012,6 +1054,12 @@ class DefinitionsTests(EngineTestCase):
         doc = make_doc()
         self._definitions(doc, ["БД - база данных", "ИС - информационная система"])
         self.assert_no_issue(doc, "definitions_format")
+
+    def test_definitions_are_not_checked_as_body_text(self):
+        doc = make_doc()
+        self._definitions(doc, ["БД - база данных", "ИС - информационная система"])
+        self.assert_no_issue(doc, "alignment_justify")
+        self.assert_no_issue(doc, "paragraph_indent")
 
     def test_alphabetical_order_is_checked(self):
         doc = make_doc()
