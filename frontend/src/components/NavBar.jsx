@@ -24,6 +24,9 @@ export default function NavBar() {
             <NavLink to="/history" className={({ isActive }) => (isActive ? 'active' : '')}>
               История проверок
             </NavLink>
+            <NavLink to="/google" className={({ isActive }) => (isActive ? 'active' : '')}>
+              Google Диск
+            </NavLink>
             {user.role === 'admin' && (
               <NavLink to="/admin" className={({ isActive }) => (isActive ? 'active' : '')}>
                 Администрирование

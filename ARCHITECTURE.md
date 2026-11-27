@@ -106,6 +106,25 @@ Issue
   неверного шрифта — красным). Замечания уровня документа
   (`paragraph_index=-1`) и исключённые замечания в комментарии не попадают.
 
+### Google Диск
+
+- `GET /api/google/status` → `{configured, connected, email, scope}`.
+- `GET /api/google/oauth/start` → `{auth_url}`; OAuth state подписан JWT.
+- `GET /api/google/oauth/callback` — вызывается Google, сохраняет
+  зашифрованный refresh/access token и перенаправляет на frontend.
+- `DELETE /api/google/disconnect` — удаляет сохранённый токен.
+- `GET /api/google/files?folder_id=...` — файлы и папки внутри папки Drive
+  (по умолчанию `root`), с `next_page_token`.
+- `POST /api/google/import` `{file_id}` — скачивает `.docx` в локальное
+  хранилище и создаёт `Document`; проверка запускается обычным `POST /api/checks`.
+- `POST /api/google/checks/{id}/save` `{folder_id}` — собирает DOCX с
+  комментариями и загружает его в папку Drive.
+
+OAuth-клиент настраивается переменными `GOOGLE_CLIENT_ID`,
+`GOOGLE_CLIENT_SECRET`, `GOOGLE_REDIRECT_URI`, `GOOGLE_FRONTEND_REDIRECT`;
+без них раздел показывает инструкцию и не включает кнопку подключения.
+Токены шифруются ключом, производным от `GOST_CHECKER_SECRET_KEY`.
+
 ### Администрирование (только role=admin)
 
 - `GET /api/admin/users` → список всех пользователей.

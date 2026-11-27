@@ -102,3 +102,15 @@ class Issue(Base):
     ignored_at = Column(DateTime, nullable=True)
 
     check_run = relationship("CheckRun", back_populates="issues")
+
+
+class GoogleCredential(Base):
+    __tablename__ = "google_credentials"
+
+    id = Column(Integer, primary_key=True, index=True)
+    user_id = Column(Integer, ForeignKey("users.id"), unique=True, nullable=False)
+    refresh_token = Column(Text, nullable=False)
+    access_token = Column(Text, nullable=True)
+    expires_at = Column(DateTime, nullable=True)
+    email = Column(String, nullable=True)
+    connected_at = Column(DateTime, default=utcnow)

@@ -129,6 +129,14 @@ class IssueIgnoreRequest(BaseModel):
     ignored: bool = True
 
 
+class GoogleImportRequest(BaseModel):
+    file_id: str
+
+
+class GoogleSaveRequest(BaseModel):
+    folder_id: str
+
+
 class CheckRunOut(BaseModel):
     id: int
     document_id: int

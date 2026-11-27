@@ -91,6 +91,23 @@ export const api = {
     return res.blob();
   },
 
+  googleStatus: () => request('/google/status'),
+  googleStart: () => request('/google/oauth/start'),
+  googleDisconnect: () => request('/google/disconnect', { method: 'DELETE' }),
+  googleFiles: (folderId, pageToken = '') =>
+    request(
+      `/google/files?folder_id=${encodeURIComponent(folderId || 'root')}${
+        pageToken ? `&page_token=${encodeURIComponent(pageToken)}` : ''
+      }`,
+    ),
+  googleImport: (fileId) =>
+    request('/google/import', { method: 'POST', body: { file_id: fileId } }),
+  googleSaveCheck: (checkId, folderId) =>
+    request(`/google/checks/${checkId}/save`, {
+      method: 'POST',
+      body: { folder_id: folderId },
+    }),
+
   adminListUsers: () => request('/admin/users'),
   adminUpdateUser: (id, payload) => request(`/admin/users/${id}`, { method: 'PATCH', body: payload }),
   adminListRulesets: () => request('/admin/rulesets'),

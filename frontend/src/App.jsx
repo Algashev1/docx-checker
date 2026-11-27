@@ -7,6 +7,7 @@ import DashboardPage from './pages/DashboardPage.jsx';
 import CheckResultPage from './pages/CheckResultPage.jsx';
 import HistoryPage from './pages/HistoryPage.jsx';
 import AdminPage from './pages/AdminPage.jsx';
+import GoogleDrivePage from './pages/GoogleDrivePage.jsx';
 
 function PrivateRoute({ children }) {
   const { user, loading } = useAuth();
@@ -58,6 +59,14 @@ export default function App() {
             element={
               <PrivateRoute>
                 <HistoryPage />
+              </PrivateRoute>
+            }
+          />
+          <Route
+            path="/google"
+            element={
+              <PrivateRoute>
+                <GoogleDrivePage />
               </PrivateRoute>
             }
           />

@@ -397,6 +397,70 @@ body {
   font-size: 0.78rem;
 }
 
+.drive-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  margin-bottom: 16px;
+}
+
+.drive-folder-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 10px;
+  flex-wrap: wrap;
+  margin-bottom: 12px;
+}
+
+.drive-folder-form .form-field {
+  flex: 1;
+  min-width: 260px;
+  margin-bottom: 0;
+}
+
+.drive-ruleset {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 16px;
+  flex-wrap: wrap;
+}
+
+.drive-ruleset select {
+  max-width: 420px;
+}
+
+.drive-table {
+  width: 100%;
+  border-collapse: collapse;
+  font-size: 0.9rem;
+}
+
+.drive-table th,
+.drive-table td {
+  border-bottom: 1px solid var(--color-border);
+  padding: 8px 6px;
+  text-align: left;
+  vertical-align: top;
+}
+
+.drive-table th {
+  color: var(--color-muted);
+  font-size: 0.78rem;
+  font-weight: 600;
+}
+
+.drive-actions {
+  text-align: right;
+  white-space: nowrap;
+}
+
+.drive-file,
+.drive-folder {
+  overflow-wrap: anywhere;
+}
+
 .badge {
   display: inline-block;
   padding: 2px 8px;

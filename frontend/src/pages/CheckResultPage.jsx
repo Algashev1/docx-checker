@@ -17,7 +17,15 @@ export default function CheckResultPage() {
   const [downloadError, setDownloadError] = useState('');
   const [updatingIssueId, setUpdatingIssueId] = useState(null);
   const [actionError, setActionError] = useState('');
+  const [driveStatus, setDriveStatus] = useState(null);
+  const [driveSaving, setDriveSaving] = useState(false);
+  const [driveError, setDriveError] = useState('');
+  const [driveLink, setDriveLink] = useState('');
   const handlePdfUnavailable = useCallback(() => setPdfUnavailable(true), []);
+
+  useEffect(() => {
+    api.googleStatus().then(setDriveStatus).catch(() => setDriveStatus(null));
+  }, []);
 
   useEffect(() => {
     setData(null);
@@ -89,6 +97,31 @@ export default function CheckResultPage() {
       setActionError(err.message);
     } finally {
       setUpdatingIssueId(null);
+    }
+  }
+
+  async function saveToGoogleDrive() {
+    const folder = window.prompt(
+      'Ссылка на папку Google Диска (или её ID). Файл появится в этой папке:',
+      localStorage.getItem('google_folder_id') || '',
+    );
+    if (!folder) return;
+    setDriveSaving(true);
+    setDriveError('');
+    setDriveLink('');
+    try {
+      const result = await api.googleSaveCheck(id, folder);
+      setDriveLink(result.web_view_link || '');
+      if (folder.includes('/folders/')) {
+        const match = folder.match(/\/folders\/([A-Za-z0-9_-]+)/);
+        if (match) localStorage.setItem('google_folder_id', match[1]);
+      } else {
+        localStorage.setItem('google_folder_id', folder);
+      }
+    } catch (err) {
+      setDriveError(err.message);
+    } finally {
+      setDriveSaving(false);
     }
   }
 
@@ -172,6 +205,22 @@ export default function CheckResultPage() {
             {downloadingComments ? 'Формируем документ…' : 'Скачать DOCX с комментариями'}
           </button>
           {downloadError && <span className="download-error">{downloadError}</span>}
+          {driveStatus?.connected && (
+            <button
+              type="button"
+              className="btn secondary"
+              onClick={saveToGoogleDrive}
+              disabled={driveSaving}
+            >
+              {driveSaving ? 'Сохраняем…' : 'Сохранить на Google Диск'}
+            </button>
+          )}
+          {driveError && <span className="download-error">{driveError}</span>}
+          {driveLink && (
+            <a href={driveLink} target="_blank" rel="noreferrer">
+              Открыть файл на Google Диске
+            </a>
+          )}
         </div>
       )}
       {actionError && <div className="download-error">{actionError}</div>}

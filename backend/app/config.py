@@ -16,3 +16,15 @@ DATABASE_URL = os.environ.get("GOST_CHECKER_DATABASE_URL", f"sqlite:///{os.path.
 
 STORAGE_DIR = os.path.join(BASE_DIR, "storage")
 os.makedirs(STORAGE_DIR, exist_ok=True)
+
+# Google Drive integration. Set these in the environment (or .env loaded by
+# the host) to enable the "Google Диск" page.
+GOOGLE_CLIENT_ID = os.environ.get("GOOGLE_CLIENT_ID", "")
+GOOGLE_CLIENT_SECRET = os.environ.get("GOOGLE_CLIENT_SECRET", "")
+GOOGLE_REDIRECT_URI = os.environ.get(
+    "GOOGLE_REDIRECT_URI", "http://localhost:8000/api/google/oauth/callback"
+)
+GOOGLE_FRONTEND_REDIRECT = os.environ.get(
+    "GOOGLE_FRONTEND_REDIRECT", "http://localhost:5173/google"
+)
+GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
