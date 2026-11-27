@@ -13,6 +13,8 @@ export default function CheckResultPage() {
   const [highlighted, setHighlighted] = useState(null);
   const [selectedIssueId, setSelectedIssueId] = useState(null);
   const [pdfUnavailable, setPdfUnavailable] = useState(false);
+  const [downloadingComments, setDownloadingComments] = useState(false);
+  const [downloadError, setDownloadError] = useState('');
   const handlePdfUnavailable = useCallback(() => setPdfUnavailable(true), []);
 
   useEffect(() => {
@@ -52,6 +54,26 @@ export default function CheckResultPage() {
     }
   }
 
+  async function downloadCommentedDocx() {
+    setDownloadingComments(true);
+    setDownloadError('');
+    try {
+      const blob = await api.getCommentedDocx(id);
+      const url = URL.createObjectURL(blob);
+      const link = document.createElement('a');
+      link.href = url;
+      link.download = `${document_filename.replace(/\.docx$/i, '')}_с_замечаниями.docx`;
+      document.body.appendChild(link);
+      link.click();
+      link.remove();
+      URL.revokeObjectURL(url);
+    } catch (err) {
+      setDownloadError(err.message);
+    } finally {
+      setDownloadingComments(false);
+    }
+  }
+
   return (
     <div>
       <h1>Результат проверки</h1>
@@ -73,6 +95,20 @@ export default function CheckResultPage() {
         <div className="result-banner issues">
           Найдено {check_run.summary.errors || 0} ошибок, {check_run.summary.warnings || 0}{' '}
           предупреждений, {check_run.summary.info || 0} информационных замечаний.
+        </div>
+      )}
+
+      {issues.length > 0 && (
+        <div className="result-actions">
+          <button
+            type="button"
+            className="btn secondary"
+            onClick={downloadCommentedDocx}
+            disabled={downloadingComments}
+          >
+            {downloadingComments ? 'Формируем документ…' : 'Скачать DOCX с комментариями'}
+          </button>
+          {downloadError && <span className="download-error">{downloadError}</span>}
         </div>
       )}
 

@@ -66,6 +66,25 @@ export const api = {
   runCheck: (payload) => request('/checks', { method: 'POST', body: payload }),
   listChecks: (all = false) => request(`/checks${all ? '?all=true' : ''}`),
   getCheck: (id) => request(`/checks/${id}`),
+  getCommentedDocx: async (id) => {
+    const token = getToken();
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    const res = await fetch(`/api/checks/${id}/commented-docx`, { headers });
+    if (!res.ok) {
+      let detail = `Не удалось скачать документ (${res.status})`;
+      const text = await res.text();
+      if (text) {
+        try {
+          const data = JSON.parse(text);
+          if (data?.detail) detail = data.detail;
+        } catch {
+          detail = text;
+        }
+      }
+      throw new Error(detail);
+    }
+    return res.blob();
+  },
 
   adminListUsers: () => request('/admin/users'),
   adminUpdateUser: (id, payload) => request(`/admin/users/${id}`, { method: 'PATCH', body: payload }),

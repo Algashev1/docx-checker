@@ -236,6 +236,19 @@ body {
   color: #7a2119;
 }
 
+.result-actions {
+  display: flex;
+  align-items: center;
+  gap: 12px;
+  margin: -6px 0 20px;
+  flex-wrap: wrap;
+}
+
+.download-error {
+  color: #7a2119;
+  font-size: 0.9rem;
+}
+
 .result-columns {
   display: grid;
   grid-template-columns: 1.4fr 1fr;

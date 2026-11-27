@@ -5,13 +5,22 @@ See docx_parser.py for the page-numbering approximation used for
 `page_number` on every issue.
 """
 
+import datetime
 import re
 
 from docx.shared import Cm, Emu, Pt
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
 from docx.oxml.ns import qn
+from docx.table import Table
+from docx.text.paragraph import Paragraph
 
 from .docx_parser import parse_paragraphs, compute_page_count, is_heading_style
+from .docx_format import (
+    effective_alignment,
+    effective_first_line_indent,
+    effective_all_caps,
+    effective_bold,
+)
 
 CM_TOLERANCE = Cm(0.05)
 INDENT_TOLERANCE = Cm(0.1)
@@ -20,14 +29,21 @@ EXPECTED_INDENT = Cm(1.25)
 STRUCTURAL_TITLES = {
     "РЕФЕРАТ",
     "СОДЕРЖАНИЕ",
+    "ОГЛАВЛЕНИЕ",
     "ВВЕДЕНИЕ",
     "ЗАКЛЮЧЕНИЕ",
+    "ОПРЕДЕЛЕНИЯ, ОБОЗНАЧЕНИЯ И СОКРАЩЕНИЯ",
     "СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ",
     "ПРИЛОЖЕНИЕ",
 }
 # "ПРИЛОЖЕНИЕ А", "ПРИЛОЖЕНИЕ Б", ... (STO 5.10.6) -- a lettered appendix
 # title also counts as a structural element start.
 APPENDIX_TITLE_RE = re.compile(r"^ПРИЛОЖЕНИЕ\s+[А-ЯЁ]$")
+
+# A structural title with a section number in front ("1 ВВЕДЕНИЕ") is still
+# recognisable as a structural element -- but the number itself is a
+# violation (structural headings are not numbered), handled separately.
+NUMBERED_STRUCTURAL_RE = re.compile(r"^(?:\d+(?:\.\d+)*[.)]?\s+)(?P<title>.+)$")
 
 # Any numbered heading, any depth: "1 ...", "1.2 ...", "1.2.3 ..."
 SECTION_HEADING_RE = re.compile(r"^(\d+(\.\d+)*)\s+\S")
@@ -56,9 +72,94 @@ MID_SENTENCE_BOUNDARY_RE = re.compile(r"[.!?]\s+[А-ЯA-ZЁ0-9]")
 # lower-case "рисунком" and doesn't match).
 FIGURE_CAPTION_RE = re.compile(
     r"^Рисунок\s+(?P<num>[А-ЯЁ]\.\d+(?:\.\d+)?|\d+(?:\.\d+)?)"
-    r"(?:\s*(?P<dash>\S+)\s*(?P<title>\S.*))?$"
+    r"(?:\s*(?P<dash>[-–—])\s*(?P<title>\S.*))?$"
 )
-CORRECT_CAPTION_DASH = "–"  # "–" en dash, per the STO's own examples
+CORRECT_CAPTION_DASH = "–"  # "–" en dash, the STO's preferred look
+# STO 3.2/the document allow both a hyphen and an en dash in captions; only
+# an em dash "—" is wrong (it is also flagged by ai_dash_suspicion).
+ALLOWED_CAPTION_DASHES = {"–", "-"}
+
+# An en dash directly between two letters is a typographic error: a compound
+# word uses a hyphen ("информационно-аналитический"), while "–" is for ranges
+# and for the separator in captions/explanations. Digits are excluded so that
+# numeric ranges like "10–15" are not flagged.
+EN_DASH_IN_WORD_RE = re.compile(
+    r"(?<=[A-Za-zА-Яа-яЁё])–(?=[A-Za-zА-Яа-яЁё])"
+)
+# "III–IV степени" is a correct numeric range written in Roman numerals.
+ROMAN_RANGE_RE = re.compile(r"\b[IVXLCDM]+–[IVXLCDM]+\b")
+
+# Table caption (STO 6.2.5): "Таблица 1 – Название", optionally numbered
+# within a section ("Таблица 2.1") or an appendix ("Таблица А.1").
+TABLE_CAPTION_RE = re.compile(
+    r"^Таблица\s+(?P<num>[А-ЯЁA-Z]\.\d+|\d+(?:\.\d+)*)"
+    r"(?:\s*(?P<dash>[–—-])\s*(?P<title>\S.*))?$"
+)
+# "Продолжение таблицы 2" -- the repeated header of a split table.
+TABLE_CONTINUATION_RE = re.compile(
+    r"^Продолжение\s+таблицы\s+(?P<num>[А-ЯЁA-Z]\.\d+|\d+(?:\.\d+)*)(?P<dot>\.)?\s*$",
+    re.IGNORECASE,
+)
+TABLE_CONTINUATION_LOOSE_RE = re.compile(r"^Продолжение\s+таблицы\b", re.IGNORECASE)
+
+# Formula number at the end of a formula line: "(1)", "(2.1)", "(А.1)".
+FORMULA_NUMBER_RE = re.compile(r"\((?P<num>\d+(?:\.\d+)?|[А-ЯЁA-Z]\.\d+)\)\s*$")
+# A reference to a formula in the text: "по формуле (1)", "формула 2.1".
+FORMULA_REF_RE = re.compile(
+    r"формул\w*\s*\(?\s*(?P<num>\d+(?:\.\d+)?|[А-ЯЁA-Z]\.\d+)\s*\)?",
+    re.IGNORECASE,
+)
+# A paragraph that starts the symbol explanation: "где t — время...".
+WHERE_RE = re.compile(r"^где\b", re.IGNORECASE)
+
+# Referat (STO 5.3): the first line gives the volume, then keywords. The
+# wording/order is not fixed by the template, so check the required facts
+# (pages, figures, tables, sources) rather than one exact phrase.
+REFERAT_VOLUME_PATTERNS = (
+    r"\d+\s*(?:с\.|стр\.|страниц\w*)",
+    r"\d+\s*(?:рисун\w*|рис\.)",
+    r"\d+\s*(?:таблиц\w*|табл\.)",
+    r"\d+\s*(?:источник\w*)",
+)
+KEYWORDS_RE = re.compile(r"^ключевые\s+слова\s*:?\s*", re.IGNORECASE)
+
+
+def _looks_like_volume_line(text):
+    lower = (text or "").lower()
+    if not re.search(r"отч[её]т|объ[её]м", lower):
+        return False
+    return all(re.search(pattern, lower) for pattern in REFERAT_VOLUME_PATTERNS)
+
+
+def _looks_like_keywords(text):
+    """Template examples may omit the "Ключевые слова:" label entirely."""
+    content = KEYWORDS_RE.sub("", text or "").strip()
+    items = [item.strip() for item in re.split(r"[,;]", content) if item.strip()]
+    if not (5 <= len(items) <= 15):
+        return False
+    letters = [ch for ch in content if ch.isalpha()]
+    if len(letters) < 5:
+        return False
+    uppercase = sum(1 for ch in letters if ch.isupper())
+    return uppercase / len(letters) >= 0.8
+
+# Bibliography (STO 5.9, 6.4): numbered entries and [3] / [10, с. 96] refs.
+SOURCE_ENTRY_RE = re.compile(r"^(?P<num>\d+)(?P<sep>[.)])?\s+(?P<text>\S.*)$")
+SOURCE_REF_RE = re.compile(r"\[(?P<num>\d+)(?:\s*,\s*с\.\s*\d+)?\]")
+SOURCE_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
+
+APPENDIX_HEADING_RE = re.compile(r"^ПРИЛОЖЕНИЕ\s+(?P<letter>[А-ЯЁA-Z])$")
+APPENDIX_LETTERS = "АБВГДЕЖИКЛМНПРСТУФХЦШЩЭЮЯ"
+APPENDIX_FORBIDDEN = set("ЁЗЙОЧЪЫЬ")
+
+# Definitions/abbreviations (STO 5.8): "БД - база данных", one per line.
+DEFINITION_ENTRY_RE = re.compile(
+    r"^(?P<term>[А-ЯЁA-Z][А-ЯЁA-Z0-9 .\-]{0,24}?)\s*[-–]\s*(?P<descr>\S.*)$"
+)
+DEFINITION_BAD_SEPARATOR_RE = re.compile(
+    r"^(?P<term>[А-ЯЁA-Z][А-ЯЁA-Z0-9 ]{0,20})\s*[:=]\s*\S"
+)
+CYRILLIC_ORDER = "АБВГДЕЁЖЗИЙКЛМНОПРСТУФХЦЧШЩЪЫЬЭЮЯ"
 
 
 def _excerpt(text, length=120):
@@ -88,6 +189,40 @@ class Issue:
         }
 
 
+def _document_default_font_name(document):
+    """Concrete font from docDefaults/rPrDefault/rFonts, if it has one."""
+    try:
+        defaults = document.styles.element.find(qn("w:docDefaults"))
+        rpr = defaults.find(qn("w:rPrDefault")).find(qn("w:rPr"))
+        fonts = rpr.find(qn("w:rFonts"))
+        if fonts is not None:
+            name = fonts.get(qn("w:ascii"))
+            if name:
+                return name
+    except Exception:
+        return None
+    return None
+
+
+def _document_default_font_size(document):
+    """Font size from docDefaults/rPrDefault/rPr/sz, if it has one."""
+    try:
+        defaults = document.styles.element.find(qn("w:docDefaults"))
+        rpr = defaults.find(qn("w:rPrDefault")).find(qn("w:rPr"))
+        size = rpr.find(qn("w:sz"))
+        if size is not None:
+            return Pt(int(size.get(qn("w:val"))) / 2)
+    except Exception:
+        return None
+    return None
+
+
+def _is_times_new_roman(name):
+    """Accept Times New Roman and its common Word aliases (…CYR, …PSMT)."""
+    normalized = re.sub(r"[^a-zа-я]+", " ", (name or "").lower()).strip()
+    return "times" in normalized and "roman" in normalized
+
+
 def _resolve_run_font_name(run, paragraph, document):
     if run.font.name:
         return run.font.name
@@ -105,7 +240,7 @@ def _resolve_run_font_name(run, paragraph, document):
             return normal.font.name
     except Exception:
         pass
-    return "Calibri"
+    return _document_default_font_name(document)
 
 
 def _resolve_run_font_size(run, paragraph, document):
@@ -125,7 +260,7 @@ def _resolve_run_font_size(run, paragraph, document):
             return normal.font.size
     except Exception:
         pass
-    return Pt(11)
+    return _document_default_font_size(document)
 
 
 def _resolve_line_spacing(paragraph, document):
@@ -151,10 +286,25 @@ def _safe_float_close(value, target, tolerance=0.02):
         return False
 
 
+def _structural_key(stripped_upper):
+    """
+    Canonical key of a structural element title, or None. Handles a
+    mistakenly numbered title ("1 ВВЕДЕНИЕ") by stripping the number before
+    looking the title up, and maps every lettered appendix ("ПРИЛОЖЕНИЕ А")
+    onto the single key "ПРИЛОЖЕНИЕ".
+    """
+    text = (stripped_upper or "").strip()
+    m = NUMBERED_STRUCTURAL_RE.match(text)
+    title = m.group("title").strip() if m else text
+    if title in STRUCTURAL_TITLES:
+        return title
+    if APPENDIX_TITLE_RE.match(title):
+        return "ПРИЛОЖЕНИЕ"
+    return None
+
+
 def _looks_like_structural_title(stripped_upper):
-    if stripped_upper in STRUCTURAL_TITLES:
-        return True
-    return bool(APPENDIX_TITLE_RE.match(stripped_upper))
+    return _structural_key(stripped_upper) is not None
 
 
 def _is_new_page_worthy_heading(stripped):
@@ -340,6 +490,20 @@ def _is_skippable_for_body_rules(entry, text):
         return True
     if _parse_figure_caption(stripped) is not None:
         return True
+    if _parse_table_caption(stripped) is not None:
+        return True
+    if TABLE_CONTINUATION_LOOSE_RE.match(stripped):
+        return True
+    if WHERE_RE.match(stripped):
+        return True
+    # A short list item ("- да;") is still body text and must keep the
+    # paragraph indent; don't skip it as a short caption-like line.
+    if NUMBERED_ITEM_RE.match(stripped) or UNNUMBERED_ITEM_RE.match(stripped):
+        return False
+    # All-caps lines are labels/keywords rather than running prose; the
+    # "justify the body text" rule does not apply to them.
+    if not any(ch.islower() for ch in stripped):
+        return True
     if _is_short_caption_like(stripped):
         return True
     return False
@@ -347,9 +511,56 @@ def _is_skippable_for_body_rules(entry, text):
 
 def _starts_new_page(parsed, i):
     entry = parsed[i]
-    return (i == 0) or entry["has_page_break_before"] or (
-        i > 0 and parsed[i - 1]["page_number"] != entry["page_number"]
-    )
+    if i == 0:
+        return True
+    if entry.get("starts_new_page"):
+        return True
+    return parsed[i - 1]["page_number"] != entry["page_number"]
+
+
+def _is_toc_paragraph(entry):
+    style = (entry.get("style_name") or "").strip().lower()
+    return style.startswith("toc") or style in ("оглавление", "toc")
+
+
+def _build_skip_indices(parsed):
+    """
+    Paragraph indices that must not be treated as body text or as section
+    headings: the title page / assignment (everything before the first
+    structural element), the table of contents, and the bibliography.
+
+    Without this, the title page produces dozens of "not justified / no
+    indent" findings, and TOC entries ("1 Анализ ... 19") and bibliography
+    entries ("1 Иванов, И.И. ...") are mistaken for numbered section titles.
+    """
+    skip = {e["index"] for e in parsed if _is_toc_paragraph(e)}
+
+    structural = [
+        i for i, e in enumerate(parsed)
+        if _looks_like_structural_title((e.get("text") or "").strip().upper())
+    ]
+    if structural:
+        skip.update(range(structural[0]))
+
+    for heading in ("СОДЕРЖАНИЕ", "ОГЛАВЛЕНИЕ", "СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ"):
+        for i, e in enumerate(parsed):
+            if (e.get("text") or "").strip().upper() != heading:
+                continue
+            j = i + 1
+            while j < len(parsed):
+                if _looks_like_structural_title((parsed[j].get("text") or "").strip().upper()):
+                    break
+                skip.add(parsed[j]["index"])
+                j += 1
+    return skip
+
+
+def _body_paragraphs(parsed, paragraphs, skip):
+    """Yield only the paragraphs that are real document body text."""
+    for entry in parsed:
+        if entry["index"] in skip:
+            continue
+        yield entry, paragraphs[entry["index"]]
 
 
 def _paragraph_has_visual_content(paragraph):
@@ -420,6 +631,39 @@ def _build_numbering_map(document):
     return mapping
 
 
+def _numbering_level_text(paragraph, document):
+    """Return the lvlText of the paragraph's numbering level, if any."""
+    num_pr = _get_numpr(paragraph)
+    if num_pr is None:
+        return None
+    num_id, ilvl = num_pr
+    num_id = str(num_id)
+    ilvl = str(ilvl)
+    try:
+        numbering = document.part.numbering_part.element
+    except Exception:
+        return None
+    for num in numbering.findall(qn("w:num")):
+        if num.get(qn("w:numId")) != num_id:
+            continue
+        abstract_id = num.find(qn("w:abstractNumId")).get(qn("w:val"))
+        for abstract in numbering.findall(qn("w:abstractNum")):
+            if abstract.get(qn("w:abstractNumId")) != abstract_id:
+                continue
+            for level in abstract.findall(qn("w:lvl")):
+                if level.get(qn("w:ilvl")) != ilvl:
+                    continue
+                lvl_text = level.find(qn("w:lvlText"))
+                return lvl_text.get(qn("w:val")) if lvl_text is not None else None
+    return None
+
+
+def _is_multilevel_heading_numbering(paragraph, document):
+    """A heading numbered "1.1" is not a list item for the list rule."""
+    lvl_text = _numbering_level_text(paragraph, document)
+    return bool(lvl_text and lvl_text.count("%") >= 2)
+
+
 def _get_numpr(paragraph):
     """(numId, ilvl) if this paragraph is part of a Word auto-numbered /
     bulleted list, else None."""
@@ -465,7 +709,9 @@ def _classify_list_item(entry, paragraph, stripped, numbering_map):
                 marker = ")" if lvl_text.rstrip().endswith(")") else "."
                 return ("numbered", marker, stripped)
             if num_fmt == "bullet":
-                marker = "-" if lvl_text.strip() == "-" else "•"
+                # Word bullet libraries use "-", "–" or the Unicode minus
+                # sign "−"; all three are visually a dash and are accepted.
+                marker = "-" if lvl_text.strip() in ("-", "–", "−") else "•"
                 return ("unnumbered", marker, stripped)
             return None  # lowerLetter/upperRoman/... -- not covered here
         # numPr present but format unresolved (unusual/corrupt numbering.xml)
@@ -483,8 +729,7 @@ def _classify_list_item(entry, paragraph, stripped, numbering_map):
     return None
 
 
-def _footer_has_page_field(section):
-    footer = section.footer
+def _footer_object_has_page_field(footer):
     try:
         xml = footer._element.xml
     except Exception:
@@ -498,6 +743,10 @@ def _footer_has_page_field(section):
     return False
 
 
+def _footer_has_page_field(section):
+    return _footer_object_has_page_field(section.footer)
+
+
 def _footer_has_center_paragraph(section):
     footer = section.footer
     try:
@@ -505,11 +754,291 @@ def _footer_has_center_paragraph(section):
     except Exception:
         return False
     for p in paragraphs:
-        if p.alignment == WD_ALIGN_PARAGRAPH.CENTER and p.text.strip():
+        has_field = p._p.find(qn("w:fldSimple")) is not None
+        if p.alignment == WD_ALIGN_PARAGRAPH.CENTER and (p.text.strip() or has_field):
             return True
         # Even if text is empty, tab-stop centered page-number fields are
         # common; still check alignment on any paragraph that has runs.
         if p.alignment == WD_ALIGN_PARAGRAPH.CENTER and len(p.runs) > 0:
+            return True
+    return False
+
+
+def _parse_table_caption(stripped):
+    """Parse "Таблица 1 – Название", "Таблица 2.1", "Таблица А.1"."""
+    m = TABLE_CAPTION_RE.match(stripped)
+    if not m:
+        return None
+    num = m.group("num")
+    appendix_letter = None
+    number_part = num
+    if len(num) >= 2 and num[1] == "." and num[0].isalpha():
+        appendix_letter = num[0]
+        number_part = num[2:]
+    try:
+        parts = tuple(int(p) for p in number_part.split("."))
+    except ValueError:
+        return None
+    return {
+        "raw_num": num,
+        "appendix_letter": appendix_letter,
+        "parts": parts,
+        "dash": m.group("dash"),
+        "title": m.group("title"),
+    }
+
+
+def _iter_body_blocks(document):
+    """Yield body-level blocks in document order: ("p", Paragraph) / ("tbl", Table)."""
+    for child in document.element.body.iterchildren():
+        if child.tag == qn("w:p"):
+            yield "p", Paragraph(child, document)
+        elif child.tag == qn("w:tbl"):
+            yield "tbl", Table(child, document)
+
+
+def _unique_table_cells(table):
+    """Yield (row, column, cell) once per real cell (merged cells repeat)."""
+    seen = []
+    for row_idx, row in enumerate(table.rows):
+        for col_idx, cell in enumerate(row.cells):
+            tc = cell._tc
+            if any(tc is previous for previous in seen):
+                continue
+            seen.append(tc)
+            yield row_idx, col_idx, cell
+
+
+def _cell_is_empty(cell):
+    """A cell with a picture but no text is not empty."""
+    if cell.text.strip():
+        return False
+    for paragraph in cell.paragraphs:
+        if _paragraph_has_visual_content(paragraph):
+            return False
+    return True
+
+
+def _row_texts(table, row_index=0):
+    """Texts of a table row, one per real (non-merged) cell."""
+    if not table.rows or row_index >= len(table.rows):
+        return []
+    texts = []
+    seen = []
+    for cell in table.rows[row_index].cells:
+        tc = cell._tc
+        if any(tc is previous for previous in seen):
+            continue
+        seen.append(tc)
+        texts.append(cell.text.strip())
+    return texts
+
+
+def _row_is_numeric(texts):
+    return bool(texts) and all(not text or text.isdigit() for text in texts)
+
+
+def _has_repeat_header(table):
+    """True if Word is told to repeat the first row as a header."""
+    if not table.rows:
+        return False
+    tr_pr = table.rows[0]._tr.find(qn("w:trPr"))
+    return tr_pr is not None and tr_pr.find(qn("w:tblHeader")) is not None
+
+
+def _next_table_block(blocks, start):
+    """Index of the table that follows `start`, skipping blank paragraphs."""
+    j = start + 1
+    while j < len(blocks):
+        kind, obj = blocks[j]
+        if kind == "tbl":
+            return j
+        if obj.text.strip():
+            return None
+        j += 1
+    return None
+
+
+def _paragraph_path_map(paragraphs):
+    """Map an XML path to the body paragraph index (stable across proxies)."""
+    return {
+        p._p.getroottree().getpath(p._p): i
+        for i, p in enumerate(paragraphs)
+    }
+
+
+def _paragraph_index(paragraph_paths, paragraph):
+    return paragraph_paths.get(paragraph._p.getroottree().getpath(paragraph._p))
+
+
+def _table_cell_paragraphs(document, parsed, paragraphs, skip):
+    """Yield (page_number, paragraph) for paragraphs inside body tables."""
+    blocks = list(_iter_body_blocks(document))
+    paragraph_paths = _paragraph_path_map(paragraphs)
+    last_para_idx = None
+    for kind, obj in blocks:
+        if kind == "p":
+            idx = _paragraph_index(paragraph_paths, obj)
+            if idx is not None:
+                last_para_idx = idx
+            continue
+        # A table is skipped when the paragraph right before it belongs to
+        # the title page / assignment / TOC / bibliography.
+        if last_para_idx is not None and last_para_idx in skip:
+            continue
+        page_number = parsed[last_para_idx]["page_number"] if last_para_idx is not None else None
+        for _, _, cell in _unique_table_cells(obj):
+            for paragraph in cell.paragraphs:
+                yield page_number, paragraph
+
+
+def _is_near_black(hex_value):
+    """#222222 and similar dark greys read as black and are not a colour defect."""
+    if not hex_value or len(hex_value) != 6:
+        return False
+    try:
+        channels = [int(hex_value[i:i + 2], 16) for i in (0, 2, 4)]
+    except ValueError:
+        return False
+    return max(channels) <= 0x40
+
+
+def _paragraph_has_math(paragraph):
+    """True if the paragraph contains a Word equation (OMML) object."""
+    return paragraph._p.find(".//" + qn("m:oMath")) is not None
+
+
+MONOSPACE_FONTS = {
+    "courier new", "courier", "consolas", "lucida console", "lucida sans typewriter",
+    "menlo", "monaco", "source code pro", "fira code", "jetbrains mono",
+}
+CODE_STYLE_MARKERS = ("код", "code", "листинг", "listing", "программа")
+
+
+def _paragraph_is_code(paragraph, document):
+    """
+    Code/listing paragraphs are conventionally set in a monospaced font and a
+    smaller size; they are not body prose and must not be judged by the
+    14 pt / Times New Roman / indent rules.
+    """
+    style_name = (paragraph.style.name if paragraph.style is not None else "").lower()
+    if any(marker in style_name for marker in CODE_STYLE_MARKERS):
+        return True
+    runs = [run for run in paragraph.runs if run.text and run.text.strip()]
+    if not runs:
+        return False
+    monospaced = 0
+    for run in runs:
+        name = (_resolve_run_font_name(run, paragraph, document) or "").strip().lower()
+        if name in MONOSPACE_FONTS:
+            monospaced += 1
+    return monospaced * 2 >= len(runs)
+
+
+def _is_formula_paragraph(paragraph):
+    """
+    Best-effort detection of a *formula line* (not a body paragraph that
+    merely contains inline math):
+      * a numbered line ending with "(N)";
+      * a short line containing "=" that does not read as a sentence;
+      * a short centred/right-aligned line with an equation object.
+    """
+    text = paragraph.text.strip()
+    if not text:
+        return _paragraph_has_math(paragraph)
+    if FORMULA_NUMBER_RE.search(text):
+        return True
+    if "=" in text and len(text) <= 80 and not text.endswith((".", ";", ":")):
+        return True
+    if _paragraph_has_math(paragraph):
+        alignment = effective_alignment(paragraph)
+        if alignment in (WD_ALIGN_PARAGRAPH.CENTER, WD_ALIGN_PARAGRAPH.RIGHT) and len(text) <= 40:
+            return True
+    return False
+
+
+def _formula_number(text):
+    m = FORMULA_NUMBER_RE.search(text)
+    return m.group("num") if m else None
+
+
+def _structural_zone(parsed, key):
+    """
+    (start, end) paragraph indices of a structural element's body: from the
+    heading itself (start) up to the next structural heading (end, exclusive).
+    Returns None if the element is absent.
+    """
+    start = None
+    for i, entry in enumerate(parsed):
+        if _structural_key((entry.get("text") or "").strip().upper()) == key:
+            start = i
+            break
+    if start is None:
+        return None
+    end = len(parsed)
+    for j in range(start + 1, len(parsed)):
+        if _structural_key((parsed[j].get("text") or "").strip().upper()) is not None:
+            end = j
+            break
+    return start, end
+
+
+def _formula_explanation_indices(parsed, paragraphs):
+    """
+    Indices of a formula's "где ..." explanation and the symbol lines that
+    follow it. Those lines often start with a dash and contain inline math,
+    but they are not list items or formula lines.
+    """
+    result = set()
+    in_explanation = False
+    for i, entry in enumerate(parsed):
+        paragraph = paragraphs[entry["index"]]
+        text = paragraph.text.strip()
+        if WHERE_RE.match(text):
+            in_explanation = True
+            result.add(i)
+            continue
+        if in_explanation:
+            if not text:
+                result.add(i)
+                continue
+            if _paragraph_has_math(paragraph) or text.startswith((",", "-", "–", "—")):
+                result.add(i)
+                continue
+            # Symbol lines often start with a letter ("Q, K, V – матрицы...")
+            # rather than a dash; they still belong to the explanation block.
+            if (
+                len(text) <= 160
+                and re.search(r"\s[-–—]\s", text)
+                and text.rstrip().endswith((";", ",", "."))
+            ):
+                result.add(i)
+                continue
+            in_explanation = False
+    return result
+
+
+def _metadata_page_count(document):
+    """Read <Pages> from docProps/app.xml, if the document has it."""
+    try:
+        for part in document.part.package.iter_parts():
+            if str(part.partname) == "/docProps/app.xml":
+                xml = part.blob.decode("utf-8", "ignore")
+                match = re.search(r"<Pages>(\d+)</Pages>", xml)
+                if match:
+                    return int(match.group(1))
+    except Exception:
+        return None
+    return None
+
+
+def _has_toc_field(document):
+    """True if the document contains a real Word TOC field (auto-updated)."""
+    for instr in document.element.body.iter(qn("w:instrText")):
+        if "TOC" in (instr.text or "").upper():
+            return True
+    for fld in document.element.body.iter(qn("w:fldSimple")):
+        if "TOC" in (fld.get(qn("w:instr")) or "").upper():
             return True
     return False
 
@@ -540,28 +1069,52 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
         return code in enabled_rule_codes
 
     paragraphs = document.paragraphs
+    skip = _build_skip_indices(parsed)
+    formula_indices = {
+        entry["index"]
+        for entry in parsed
+        if entry["index"] not in skip and _is_formula_paragraph(paragraphs[entry["index"]])
+    }
+    code_indices = {
+        entry["index"]
+        for entry in parsed
+        if entry["index"] not in skip
+        and _paragraph_is_code(paragraphs[entry["index"]], document)
+    }
+    body_skip = (
+        skip
+        | _formula_explanation_indices(parsed, paragraphs)
+        | formula_indices
+        | code_indices
+    )
 
     # 1. margins (document-level) -- STO 3.2: слева 30 мм, справа 15 мм,
-    # сверху и снизу 20 мм.
+    # сверху и снизу 20 мм. Checked for every section: a landscape section
+    # for a wide table often has different margins of its own.
     if enabled("margins"):
-        section = document.sections[0]
         checks = [
-            ("left_margin", section.left_margin, Cm(3), "Левое"),
-            ("right_margin", section.right_margin, Cm(1.5), "Правое"),
-            ("top_margin", section.top_margin, Cm(2), "Верхнее"),
-            ("bottom_margin", section.bottom_margin, Cm(2), "Нижнее"),
+            ("left_margin", Cm(3), "Левое"),
+            ("right_margin", Cm(1.5), "Правое"),
+            ("top_margin", Cm(2), "Верхнее"),
+            ("bottom_margin", Cm(2), "Нижнее"),
         ]
-        for attr, actual, expected, label in checks:
-            if actual is None:
-                continue
-            if abs(actual - expected) > CM_TOLERANCE:
-                actual_cm = round(actual / Cm(1), 2)
-                expected_cm = round(expected / Cm(1), 2)
-                issues.append(Issue(
-                    "margins", "error",
-                    f"{label} поле должно быть {expected_cm} см, обнаружено {actual_cm} см.",
-                    paragraph_index=-1, page_number=None, excerpt="",
-                ))
+        for section_idx, section in enumerate(document.sections):
+            for attr, expected, label in checks:
+                actual = getattr(section, attr, None)
+                if actual is None:
+                    continue
+                if abs(actual - expected) > CM_TOLERANCE:
+                    actual_cm = round(actual / Cm(1), 2)
+                    expected_cm = round(expected / Cm(1), 2)
+                    where = (
+                        f" (секция {section_idx + 1})"
+                        if len(document.sections) > 1 else ""
+                    )
+                    issues.append(Issue(
+                        "margins", "error",
+                        f"{label} поле должно быть {expected_cm} см, обнаружено {actual_cm} см{where}.",
+                        paragraph_index=-1, page_number=None, excerpt="",
+                    ))
 
     # 2 & 3: font_name / font_size (per paragraph, dedup). STO 3.2: Times New
     # Roman, кегль 12-14 пт (высота знаков не менее 1.8 мм).
@@ -570,56 +1123,79 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
     if font_name_enabled or font_size_enabled:
         for entry in parsed:
             idx = entry["index"]
+            if idx in body_skip:
+                continue
             paragraph = paragraphs[idx]
             if not paragraph.text.strip():
                 continue
-            flagged_name = False
-            flagged_size = False
-            for run in paragraph.runs:
-                if not run.text.strip():
-                    continue
-                if font_name_enabled and not flagged_name:
+            text_runs = [run for run in paragraph.runs if run.text.strip()]
+            total_chars = sum(len(run.text.strip()) for run in text_runs)
+            min_wrong_chars = max(5, int(total_chars * 0.1))
+
+            wrong_names = {}
+            first_name_run = {}
+            wrong_sizes = {}
+            first_size_run = {}
+            for run in text_runs:
+                if font_name_enabled:
                     name = _resolve_run_font_name(run, paragraph, document)
-                    if name and name.strip().lower() != "times new roman":
-                        issues.append(Issue(
-                            "font_name", "error",
-                            f"Шрифт должен быть Times New Roman, обнаружено «{name}».",
-                            paragraph_index=idx, page_number=entry["page_number"],
-                            excerpt=_excerpt(paragraph.text),
-                        ))
-                        flagged_name = True
-                if font_size_enabled and not flagged_size:
+                    if name and not _is_times_new_roman(name):
+                        key = name.strip()
+                        wrong_names[key] = wrong_names.get(key, 0) + len(run.text.strip())
+                        first_name_run.setdefault(key, run)
+                if font_size_enabled and not (run.font.superscript or run.font.subscript):
                     size = _resolve_run_font_size(run, paragraph, document)
-                    if size is not None:
-                        pt = size.pt
-                        if pt < 12:
-                            issues.append(Issue(
-                                "font_size", "error",
-                                f"Кегль шрифта должен быть от 12 до 14 пт, обнаружено {pt:g} пт.",
-                                paragraph_index=idx, page_number=entry["page_number"],
-                                excerpt=_excerpt(paragraph.text),
-                            ))
-                            flagged_size = True
-                        elif pt > 14:
-                            issues.append(Issue(
-                                "font_size", "warning",
-                                f"Кегль шрифта рекомендуется от 12 до 14 пт, обнаружено {pt:g} пт.",
-                                paragraph_index=idx, page_number=entry["page_number"],
-                                excerpt=_excerpt(paragraph.text),
-                            ))
-                            flagged_size = True
-                if flagged_name and flagged_size:
-                    break
+                    if size is not None and abs(size.pt - 14) > 0.1:
+                        pt = round(size.pt, 1)
+                        wrong_sizes[pt] = wrong_sizes.get(pt, 0) + len(run.text.strip())
+                        first_size_run.setdefault(pt, run)
+
+            if wrong_names and sum(wrong_names.values()) >= min_wrong_chars:
+                name = max(wrong_names, key=wrong_names.get)
+                run = first_name_run[name]
+                issues.append(Issue(
+                    "font_name", "error",
+                    f"Шрифт должен быть Times New Roman, обнаружено «{name}» "
+                    f"(фрагмент «{_excerpt(run.text, 40)}»).",
+                    paragraph_index=idx, page_number=entry["page_number"],
+                    excerpt=_excerpt(paragraph.text),
+                ))
+
+            if wrong_sizes and sum(wrong_sizes.values()) >= min_wrong_chars:
+                pt = max(wrong_sizes, key=wrong_sizes.get)
+                run = first_size_run[pt]
+                if pt < 12:
+                    severity = "error"
+                    message = f"Кегль шрифта должен быть 14 пт, обнаружено {pt:g} пт"
+                elif pt < 14:
+                    severity = "warning"
+                    message = f"Кегль шрифта должен быть 14 пт, обнаружено {pt:g} пт"
+                else:
+                    severity = "warning"
+                    message = f"Кегль шрифта рекомендуется 14 пт, обнаружено {pt:g} пт"
+                issues.append(Issue(
+                    "font_size", severity,
+                    message + f" (фрагмент «{_excerpt(run.text, 40)}»).",
+                    paragraph_index=idx, page_number=entry["page_number"],
+                    excerpt=_excerpt(paragraph.text),
+                ))
 
     # 4. no_bold -- STO 3.2: "полужирный шрифт не применяется".
     if enabled("no_bold"):
         for entry in parsed:
             idx = entry["index"]
+            if idx in body_skip:
+                continue
             paragraph = paragraphs[idx]
             text = paragraph.text
             if not text.strip():
                 continue
-            if any(run.bold for run in paragraph.runs if run.text.strip()):
+            if any(
+                effective_bold(run, paragraph)
+                and re.search(r"[0-9A-Za-zА-Яа-яЁё]", run.text)
+                for run in paragraph.runs
+                if run.text.strip()
+            ):
                 issues.append(Issue(
                     "no_bold", "warning",
                     "Полужирное начертание не применяется в тексте учебного документа.",
@@ -629,13 +1205,14 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
 
     # 5. alignment_justify
     if enabled("alignment_justify"):
-        for entry in parsed:
+        for entry, paragraph in _body_paragraphs(parsed, paragraphs, body_skip):
             idx = entry["index"]
-            paragraph = paragraphs[idx]
             text = paragraph.text
+            if effective_alignment(paragraph) == WD_ALIGN_PARAGRAPH.CENTER:
+                continue
             if _is_skippable_for_body_rules(entry, text):
                 continue
-            if paragraph.alignment != WD_ALIGN_PARAGRAPH.JUSTIFY:
+            if effective_alignment(paragraph) != WD_ALIGN_PARAGRAPH.JUSTIFY:
                 issues.append(Issue(
                     "alignment_justify", "warning",
                     "Основной текст должен быть выровнен по ширине страницы.",
@@ -645,10 +1222,11 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
 
     # 6. line_spacing
     if enabled("line_spacing"):
-        for entry in parsed:
+        for entry, paragraph in _body_paragraphs(parsed, paragraphs, body_skip):
             idx = entry["index"]
-            paragraph = paragraphs[idx]
             text = paragraph.text
+            if effective_alignment(paragraph) == WD_ALIGN_PARAGRAPH.CENTER:
+                continue
             if _is_skippable_for_body_rules(entry, text):
                 continue
             spacing, rule = _resolve_line_spacing(paragraph, document)
@@ -673,13 +1251,25 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
 
     # 7. paragraph_indent
     if enabled("paragraph_indent"):
-        for entry in parsed:
+        for entry, paragraph in _body_paragraphs(parsed, paragraphs, body_skip):
             idx = entry["index"]
-            paragraph = paragraphs[idx]
             text = paragraph.text
+            stripped = text.strip()
+            if effective_alignment(paragraph) == WD_ALIGN_PARAGRAPH.CENTER:
+                continue
+            if TABLE_CONTINUATION_LOOSE_RE.match(stripped):
+                continue
+            if (
+                _get_numpr(paragraph) is not None
+                or NUMBERED_ITEM_RE.match(stripped)
+                or UNNUMBERED_ITEM_RE.match(stripped)
+            ):
+                # List items are indented by the numbering definition (or by
+                # the list_item_format rule for typed markers).
+                continue
             if _is_skippable_for_body_rules(entry, text):
                 continue
-            indent = paragraph.paragraph_format.first_line_indent
+            indent = effective_first_line_indent(paragraph)
             if indent is None:
                 issues.append(Issue(
                     "paragraph_indent", "warning",
@@ -698,29 +1288,34 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 ))
 
     # 8. structural_heading_format -- STO 4.1.2: по центру, без точки в
-    # конце, прописными буквами, не подчёркнут; 3.4: с новой страницы.
+    # конце, прописными буквами, не подчёркнут, не нумеруется; 3.4: с новой
+    # страницы.
     if enabled("structural_heading_format"):
         for i, entry in enumerate(parsed):
             idx = entry["index"]
+            if idx in skip:
+                continue
             paragraph = paragraphs[idx]
             text = paragraph.text
             stripped = text.strip()
             if not stripped:
                 continue
             upper = stripped.upper()
-            if upper not in STRUCTURAL_TITLES:
+            if _structural_key(upper) is None:
                 continue
 
             reasons = []
-            if paragraph.alignment != WD_ALIGN_PARAGRAPH.CENTER:
+            if effective_alignment(paragraph) != WD_ALIGN_PARAGRAPH.CENTER:
                 reasons.append("должен быть выровнен по центру")
             if stripped.endswith("."):
                 reasons.append("не должен содержать точку в конце")
             has_underline = any(run.underline for run in paragraph.runs if run.text.strip())
             if has_underline:
                 reasons.append("не должен быть подчёркнут")
-            if stripped != upper:
+            if stripped != upper and not effective_all_caps(paragraph):
                 reasons.append("должен быть напечатан прописными буквами")
+            if NUMBERED_STRUCTURAL_RE.match(stripped):
+                reasons.append("не должен быть пронумерован")
 
             if not _starts_new_page(parsed, i):
                 reasons.append("должен начинаться с новой страницы")
@@ -743,11 +1338,17 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
     if enabled("section_heading_format"):
         for entry in parsed:
             idx = entry["index"]
+            if idx in skip:
+                continue
             paragraph = paragraphs[idx]
             text = paragraph.text
             stripped = text.strip()
             m = SECTION_HEADING_RE.match(stripped)
             if not m:
+                continue
+            # A numbered structural title ("1 ВВЕДЕНИЕ") is handled by
+            # structural_heading_format; don't report it twice.
+            if _structural_key(stripped.upper()) is not None:
                 continue
             reasons = []
             number = m.group(1)
@@ -758,11 +1359,13 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             has_underline = any(run.underline for run in paragraph.runs if run.text.strip())
             if has_underline:
                 reasons.append("не должен быть подчёркнут")
+            if SOFT_HYPHEN in stripped:
+                reasons.append("не должен содержать переносов слов")
             rest = stripped[len(number):].lstrip(". \t")
             first_alpha = next((ch for ch in rest if ch.isalpha()), None)
             if first_alpha and first_alpha.islower():
                 reasons.append("должен начинаться с прописной буквы")
-            indent = paragraph.paragraph_format.first_line_indent
+            indent = effective_first_line_indent(paragraph)
             if indent is None:
                 reasons.append("должен иметь абзацный отступ (красную строку) 1.25 см")
             elif abs(indent - EXPECTED_INDENT) > INDENT_TOLERANCE:
@@ -781,9 +1384,13 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
     if enabled("section_new_page"):
         for i, entry in enumerate(parsed):
             idx = entry["index"]
+            if idx in skip:
+                continue
             paragraph = paragraphs[idx]
             stripped = paragraph.text.strip()
             if not TOP_LEVEL_SECTION_RE.match(stripped):
+                continue
+            if _structural_key(stripped.upper()) is not None:
                 continue
             if not _starts_new_page(parsed, i):
                 issues.append(Issue(
@@ -793,19 +1400,25 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     excerpt=_excerpt(paragraph.text),
                 ))
 
-    # 11. list_item_format -- STO 4.1.10 (маркер) plus general list-item
-    # style conventions: numbered items "N)" (no period), unnumbered items
-    # start with a dash "-", each item is one sentence, starts with a
-    # lower-case letter (unless a proper noun), and ends with ";" -- except
-    # the last item of the list, which ends with ".".
+    # 11. list_item_format -- STO 4.1.10. Two styles are allowed:
+    #   * one-sentence items: lower-case first letter, ";" between items,
+    #     "." after the last one;
+    #   * multi-sentence items: every item starts with a capital letter and
+    #     ends with ".", and all items in the list follow the same style.
     if enabled("list_item_format"):
         numbering_map = _build_numbering_map(document)
         i = 0
         n = len(parsed)
         while i < n:
             entry = parsed[i]
+            if entry["index"] in body_skip:
+                i += 1
+                continue
             paragraph = paragraphs[entry["index"]]
             stripped = paragraph.text.strip()
+            if _is_multilevel_heading_numbering(paragraph, document):
+                i += 1
+                continue
             item = _classify_list_item(entry, paragraph, stripped, numbering_map)
             if item is None:
                 i += 1
@@ -814,6 +1427,8 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             run = []
             while i < n:
                 e2 = parsed[i]
+                if e2["index"] in body_skip:
+                    break
                 p2 = paragraphs[e2["index"]]
                 s2 = p2.text.strip()
                 c2 = _classify_list_item(e2, p2, s2, numbering_map)
@@ -821,6 +1436,15 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     break
                 run.append((e2, s2, c2))
                 i += 1
+
+            bodies = [body.rstrip() for _, _, (_, _, body) in run]
+            single_ok = (
+                all(b.endswith(";") for b in bodies[:-1])
+                and bodies[-1].endswith(".")
+            )
+            multi_ok = all(b.endswith(".") for b in bodies)
+            multi = multi_ok and not single_ok
+            uniform = single_ok or multi_ok
 
             for j, (e2, s2, (kind, marker, body)) in enumerate(run):
                 is_last = j == len(run) - 1
@@ -830,26 +1454,54 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     if kind == "numbered":
                         if marker != ")":
                             reasons.append('нумерованный пункт списка должен иметь вид «N)», без точки')
-                    elif marker != "-":
-                        reasons.append('ненумерованный пункт списка должен начинаться с дефиса «-»')
+                    elif marker not in ("-", "–"):
+                        reasons.append(
+                            'ненумерованный пункт списка должен начинаться с дефиса «-» '
+                            'или короткого тире «–»'
+                        )
 
                 body_stripped = body.rstrip()
                 first_alpha = next((ch for ch in body_stripped if ch.isalpha()), None)
-                if first_alpha and first_alpha.isupper():
+                if multi:
+                    if first_alpha and first_alpha.islower():
+                        reasons.append("пункт списка из нескольких предложений должен начинаться с прописной буквы")
+                elif first_alpha and first_alpha.isupper():
                     reasons.append(
                         "предложение в пункте списка должно начинаться с маленькой буквы, "
                         "если это не имя собственное"
                     )
 
-                if is_last:
+                if not uniform:
+                    reasons.append(
+                        "оформление пунктов перечисления должно быть единообразным: либо все пункты "
+                        "с «;» и точкой в конце, либо все с прописной буквы и точкой"
+                    )
+                elif multi:
+                    if not body_stripped.endswith("."):
+                        reasons.append("пункт списка должен заканчиваться точкой")
+                elif is_last:
                     if not body_stripped.endswith("."):
                         reasons.append("последний пункт списка должен заканчиваться точкой")
                 elif not body_stripped.endswith(";"):
                     reasons.append("пункт списка должен заканчиваться точкой с запятой")
 
-                core = body_stripped[:-1] if body_stripped and body_stripped[-1] in ".;!?" else body_stripped
-                if MID_SENTENCE_BOUNDARY_RE.search(core):
-                    reasons.append("пункт списка должен состоять строго из одного предложения")
+                if not multi:
+                    core = body_stripped[:-1] if body_stripped and body_stripped[-1] in ".;!?" else body_stripped
+                    if MID_SENTENCE_BOUNDARY_RE.search(core):
+                        reasons.append("пункт списка должен состоять строго из одного предложения")
+
+                # A Word auto-list gets its visible indent from the numbering
+                # definition (left/hanging indent), not from firstLine. Only
+                # typed list items carry the red-line indent in the paragraph.
+                if _get_numpr(paragraphs[e2["index"]]) is None:
+                    indent = effective_first_line_indent(paragraphs[e2["index"]])
+                    if indent is None:
+                        reasons.append("пункт списка должен иметь абзацный отступ 1.25 см")
+                    elif abs(indent - EXPECTED_INDENT) > INDENT_TOLERANCE:
+                        reasons.append(
+                            f"абзацный отступ пункта списка должен быть 1.25 см, "
+                            f"обнаружено {round(indent / Cm(1), 2)} см"
+                        )
 
                 if reasons:
                     issues.append(Issue(
@@ -877,6 +1529,8 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
         captions = []
         for entry in parsed:
             idx = entry["index"]
+            if idx in skip:
+                continue
             paragraph = paragraphs[idx]
             stripped = paragraph.text.strip()
             parsed_caption = _parse_figure_caption(stripped)
@@ -888,13 +1542,13 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             idx = entry["index"]
             reasons = []
 
-            if paragraph.alignment != WD_ALIGN_PARAGRAPH.CENTER:
+            if effective_alignment(paragraph) != WD_ALIGN_PARAGRAPH.CENTER:
                 reasons.append("подпись должна быть выровнена по центру страницы")
 
             title = cap["title"]
             dash = cap["dash"]
             if dash is not None:
-                if dash != CORRECT_CAPTION_DASH:
+                if dash not in ALLOWED_CAPTION_DASHES:
                     reasons.append(
                         f"номер и название должны разделяться тире «{CORRECT_CAPTION_DASH}» "
                         f"(обнаружено «{dash}»)"
@@ -913,12 +1567,16 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             # they must render on the same page, not be split by a page break.
             if not _paragraph_has_visual_content(paragraph):
                 image_entry = _find_preceding_image_entry(parsed, paragraphs, idx)
-                if image_entry is not None and image_entry["page_number"] != entry["page_number"]:
-                    reasons.append(
-                        "рисунок и его подпись должны находиться на одной странице "
-                        f"(изображение на странице {image_entry['page_number']}, "
-                        f"подпись на странице {entry['page_number']})"
-                    )
+                if image_entry is not None:
+                    if image_entry["page_number"] != entry["page_number"]:
+                        reasons.append(
+                            "рисунок и его подпись должны находиться на одной странице "
+                            f"(изображение на странице {image_entry['page_number']}, "
+                            f"подпись на странице {entry['page_number']})"
+                        )
+                    image_paragraph = paragraphs[image_entry["index"]]
+                    if effective_alignment(image_paragraph) != WD_ALIGN_PARAGRAPH.CENTER:
+                        reasons.append("рисунок должен быть выровнен по центру страницы")
 
             # STO 6.1.9's "single interval" rule for the caption only applies
             # when the caption actually spans more than one rendered line --
@@ -1005,7 +1663,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             first_ref_idx = None
             for other_entry in parsed:
                 other_idx = other_entry["index"]
-                if other_idx in caption_paragraph_indices:
+                if other_idx in caption_paragraph_indices or other_idx in skip:
                     continue
                 if ref_re.search(paragraphs[other_idx].text):
                     first_ref_idx = other_idx
@@ -1033,6 +1691,8 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
         # under it (or shares its own paragraph with one).
         for entry in parsed:
             idx = entry["index"]
+            if idx in skip:
+                continue
             paragraph = paragraphs[idx]
             if not _paragraph_has_visual_content(paragraph):
                 continue
@@ -1049,9 +1709,8 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
     # автозамены), но регулярно появляется в тексте, сгенерированном
     # нейросетями. Не входит в СТО, это отдельная эвристика.
     if enabled("ai_dash_suspicion"):
-        for entry in parsed:
+        for entry, paragraph in _body_paragraphs(parsed, paragraphs, body_skip):
             idx = entry["index"]
-            paragraph = paragraphs[idx]
             text = paragraph.text
             count = text.count("—")
             if count:
@@ -1063,6 +1722,21 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     excerpt=_excerpt(text),
                 ))
 
+    # 14a. dash_usage -- a short en dash "–" is allowed in ranges, captions
+    # and list markers, but not inside a compound word, where a hyphen "-"
+    # is required ("информационно-аналитический", not "информационно–аналитический").
+    if enabled("dash_usage"):
+        for entry, paragraph in _body_paragraphs(parsed, paragraphs, body_skip):
+            text = paragraph.text
+            without_roman_ranges = ROMAN_RANGE_RE.sub("", text)
+            if EN_DASH_IN_WORD_RE.search(without_roman_ranges):
+                issues.append(Issue(
+                    "dash_usage", "warning",
+                    "Внутри слова используется дефис «-», а не короткое тире «–».",
+                    paragraph_index=entry["index"], page_number=entry["page_number"],
+                    excerpt=_excerpt(text),
+                ))
+
     # 14. empty_space -- пустые абзацы и ручные разрывы страниц не должны
     # использоваться, кроме как непосредственно перед началом нового
     # раздела верхнего уровня (не подраздела) или структурного элемента
@@ -1071,21 +1745,16 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
     if enabled("empty_space"):
         n = len(parsed)
 
-        def _next_nonblank_text(from_idx):
+        def _next_nonblank_index(from_idx):
             j = from_idx
             while j < n and _is_blank_for_empty_space(paragraphs[parsed[j]["index"]]):
                 j += 1
-            return paragraphs[parsed[j]["index"]].text.strip() if j < n else None
+            return j if j < n else None
 
         # Everything before the very first qualifying heading is treated as
         # front matter (title page, "Задание" form, ...) -- STO 5.1
         # conventionally lays these out with blank paragraphs for vertical
-        # positioning, so don't flag that. Position-based rather than
-        # page-number-based: a blank paragraph that itself *carries* a
-        # manual page break is numbered as being on the page *before* the
-        # break (the page it pushes content off of), so "page == 1" would
-        # wrongly exempt a break that lands on page 2 -- paragraph order is
-        # unambiguous either way.
+        # positioning, so don't flag that.
         front_matter_end = next(
             (k for k, e in enumerate(parsed) if _is_new_page_worthy_heading(paragraphs[e["index"]].text.strip())),
             n,
@@ -1095,63 +1764,1156 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
         while i < n:
             entry = parsed[i]
             paragraph = paragraphs[entry["index"]]
-            stripped = paragraph.text.strip()
 
             if _is_blank_for_empty_space(paragraph):
                 run_start = i
                 while i < n and _is_blank_for_empty_space(paragraphs[parsed[i]["index"]]):
                     i += 1
-                if run_start >= front_matter_end and not _is_new_page_worthy_heading(_next_nonblank_text(i) or ""):
-                    run_len = i - run_start
-                    first_entry = parsed[run_start]
+                if run_start < front_matter_end or parsed[run_start]["index"] in skip:
+                    continue
+
+                next_idx = _next_nonblank_index(i)
+                next_entry_index = parsed[next_idx]["index"] if next_idx is not None else None
+                previous_entry_index = (
+                    parsed[run_start - 1]["index"] if run_start > 0 else None
+                )
+                next_is_table_caption = (
+                    next_entry_index is not None
+                    and _parse_table_caption(paragraphs[next_entry_index].text.strip()) is not None
+                )
+                previous_is_table_caption = (
+                    previous_entry_index is not None
+                    and _parse_table_caption(paragraphs[previous_entry_index].text.strip()) is not None
+                )
+                next_is_table_continuation = (
+                    next_entry_index is not None
+                    and TABLE_CONTINUATION_LOOSE_RE.match(
+                        paragraphs[next_entry_index].text.strip()
+                    ) is not None
+                )
+                previous_is_table_continuation = (
+                    previous_entry_index is not None
+                    and TABLE_CONTINUATION_LOOSE_RE.match(
+                        paragraphs[previous_entry_index].text.strip()
+                    ) is not None
+                )
+                next_is_figure = (
+                    next_entry_index is not None
+                    and (
+                        _parse_figure_caption(paragraphs[next_entry_index].text.strip()) is not None
+                        or _paragraph_has_visual_content(paragraphs[next_entry_index])
+                    )
+                )
+                previous_is_figure = (
+                    previous_entry_index is not None
+                    and (
+                        _parse_figure_caption(paragraphs[previous_entry_index].text.strip()) is not None
+                        or _paragraph_has_visual_content(paragraphs[previous_entry_index])
+                    )
+                )
+                if (
+                    parsed[run_start]["index"] in body_skip
+                    or next_entry_index in body_skip
+                    or previous_entry_index in body_skip
+                    or next_is_table_caption
+                    or previous_is_table_caption
+                    or next_is_table_continuation
+                    or previous_is_table_continuation
+                    or next_is_figure
+                    or previous_is_figure
+                ):
+                    continue
+
+                next_text = (
+                    paragraphs[parsed[next_idx]["index"]].text.strip()
+                    if next_idx is not None else ""
+                )
+                run_len = i - run_start
+                first_entry = parsed[run_start]
+
+                if next_idx is not None and _is_new_page_worthy_heading(next_text):
+                    # Blank lines before a section/structural heading are only
+                    # acceptable if the heading already starts a new page via
+                    # a real page break / "page break before" setting.
+                    if not _starts_new_page(parsed, next_idx):
+                        issues.append(Issue(
+                            "empty_space", "warning",
+                            f"Перед заголовком «{_excerpt(next_text, 60)}» {run_len} пуст. "
+                            "абзац(ев): новую страницу нужно начинать разрывом страницы, "
+                            "а не пустыми строками.",
+                            paragraph_index=first_entry["index"],
+                            page_number=first_entry["page_number"],
+                            excerpt="",
+                        ))
+                else:
                     issues.append(Issue(
                         "empty_space", "warning",
                         f"Пустое пространство ({run_len} пуст. абзац{'ев' if run_len != 1 else ''}) "
                         "допускается только непосредственно перед началом нового раздела "
                         "(не подраздела) или структурного элемента (ВВЕДЕНИЕ, ЗАКЛЮЧЕНИЕ, "
                         "СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ, ПРИЛОЖЕНИЕ и т.п.).",
-                        paragraph_index=first_entry["index"], page_number=first_entry["page_number"],
+                        paragraph_index=first_entry["index"],
+                        page_number=first_entry["page_number"],
                         excerpt="",
                     ))
                 continue
 
-            if (
-                entry["has_page_break_before"]
-                and i >= front_matter_end
-                and not _is_new_page_worthy_heading(_next_nonblank_text(i + 1) or "")
-            ):
-                issues.append(Issue(
-                    "empty_space", "warning",
-                    f"Разрыв страницы после абзаца «{_excerpt(stripped, 60)}» допускается только "
-                    "непосредственно перед началом нового раздела (не подраздела) или "
-                    "структурного элемента.",
-                    paragraph_index=entry["index"], page_number=entry["page_number"],
-                    excerpt=_excerpt(stripped),
-                ))
             i += 1
 
     # 15. page_number_footer (document-level, best-effort) -- STO 4.2.1:
-    # сквозная нумерация арабскими цифрами в середине нижней части листа.
+    # сквозная нумерация арабскими цифрами в середине нижней части листа,
+    # без точки; титульный лист входит в нумерацию, но номер на нём не
+    # проставляется.
     if enabled("page_number_footer"):
         try:
-            section = document.sections[0]
-            has_center = _footer_has_center_paragraph(section)
-            has_field = _footer_has_page_field(section)
-            if not has_center or not has_field:
-                problems = []
-                if not has_center:
-                    problems.append("не найден центрированный абзац в нижнем колонтитуле")
-                if not has_field:
-                    problems.append("не найдено поле номера страницы (PAGE) в нижнем колонтитуле")
+            sections = document.sections
+            problems = []
+
+            if not any(_footer_has_center_paragraph(section) for section in sections):
+                problems.append("не найден центрированный абзац в нижнем колонтитуле")
+            if not any(_footer_has_page_field(section) for section in sections):
+                problems.append("не найдено поле номера страницы (PAGE) в нижнем колонтитуле")
+
+            if any(
+                p.text.strip().endswith(".")
+                for section in sections
+                for p in section.footer.paragraphs
+                if p.text.strip()
+            ):
+                problems.append("номер страницы не должен заканчиваться точкой")
+
+            first_section = sections[0]
+            shows_on_title_page = False
+            if _footer_object_has_page_field(first_section.footer):
+                if first_section.different_first_page_header_footer:
+                    shows_on_title_page = _footer_object_has_page_field(
+                        first_section.first_page_footer
+                    )
+                else:
+                    shows_on_title_page = True
+            if shows_on_title_page:
+                problems.append(
+                    "на титульном листе номер страницы не проставляется"
+                )
+
+            for section_idx, section in enumerate(sections):
+                pg_num = section._sectPr.find(qn("w:pgNumType"))
+                if pg_num is None:
+                    continue
+                fmt = pg_num.get(qn("w:fmt"))
+                start = pg_num.get(qn("w:start"))
+                if fmt and fmt != "decimal":
+                    problems.append("нумерация должна быть арабскими цифрами")
+                if start is not None:
+                    try:
+                        start_value = int(start)
+                    except (TypeError, ValueError):
+                        start_value = None
+                    if start_value is not None and (section_idx > 0 or start_value != 1):
+                        problems.append("нумерация страниц должна быть сквозной")
+
+            if problems:
+                unique = []
+                for problem in problems:
+                    if problem not in unique:
+                        unique.append(problem)
                 issues.append(Issue(
                     "page_number_footer", "warning",
-                    "Проверьте нумерацию страниц: " + "; ".join(problems) + ".",
+                    "Проверьте нумерацию страниц: " + "; ".join(unique) + ".",
                     paragraph_index=-1, page_number=None, excerpt="",
                 ))
         except Exception:
             issues.append(Issue(
                 "page_number_footer", "warning",
                 "Не удалось проверить нумерацию страниц в нижнем колонтитуле (доступ к колонтитулу не удался).",
+                paragraph_index=-1, page_number=None, excerpt="",
+            ))
+
+    # 16. page_size -- the document must be A4 (210 x 297 mm), portrait or
+    # landscape. Checked per section, because a landscape section is a
+    # legitimate way to place a wide table.
+    if enabled("page_size"):
+        for section_idx, section in enumerate(document.sections):
+            width = section.page_width
+            height = section.page_height
+            if width is None or height is None:
+                continue
+            short_mm, long_mm = sorted((width.mm, height.mm))
+            if abs(short_mm - 210) > 2 or abs(long_mm - 297) > 2:
+                issues.append(Issue(
+                    "page_size", "error",
+                    f"Секция {section_idx + 1}: формат страницы "
+                    f"{short_mm:.0f}×{long_mm:.0f} мм, должен быть А4 (210×297 мм).",
+                    paragraph_index=-1, page_number=None, excerpt="",
+                ))
+
+    # 17. text_color -- STO 3.2: the text must be black; the template also
+    # asks to delete red explanatory text and blue examples before
+    # submission. Only explicit RGB colours are checked: theme colours are
+    # commonly used by heading/hyperlink styles and cannot be resolved
+    # reliably without a theme-aware renderer.
+    if enabled("text_color"):
+        candidates = [
+            (entry["index"], entry["page_number"], paragraph)
+            for entry, paragraph in _body_paragraphs(parsed, paragraphs, body_skip)
+        ]
+        candidates.extend(
+            (-1, page_number, paragraph)
+            for page_number, paragraph in _table_cell_paragraphs(document, parsed, paragraphs, skip)
+        )
+
+        for paragraph_index, page_number, paragraph in candidates:
+            colors = []
+            for run in paragraph.runs:
+                if not run.text.strip():
+                    continue
+                try:
+                    rgb = run.font.color.rgb
+                except Exception:
+                    rgb = None
+                if rgb is None:
+                    continue
+                hex_value = str(rgb).upper()
+                if hex_value == "000000" or _is_near_black(hex_value):
+                    continue
+                if hex_value not in colors:
+                    colors.append(hex_value)
+            if colors:
+                shown = ", ".join("#" + c for c in colors)
+                message = f"Цвет текста должен быть чёрным; обнаружены цвета: {shown}."
+                if paragraph_index < 0:
+                    message += f" Фрагмент: «{_excerpt(paragraph.text, 40)}»."
+                issues.append(Issue(
+                    "text_color", "warning", message,
+                    paragraph_index=paragraph_index, page_number=page_number,
+                    excerpt=_excerpt(paragraph.text),
+                ))
+
+    # 18. structural_order -- STO 4.1.1: the structural elements follow a
+    # fixed order. Only the relative order of the elements that are present
+    # is checked; missing optional elements are not reported.
+    if enabled("structural_order"):
+        canonical = [
+            "РЕФЕРАТ",
+            "СОДЕРЖАНИЕ",
+            "ОГЛАВЛЕНИЕ",
+            "ВВЕДЕНИЕ",
+            "ЗАКЛЮЧЕНИЕ",
+            "ОПРЕДЕЛЕНИЯ, ОБОЗНАЧЕНИЯ И СОКРАЩЕНИЯ",
+            "СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ",
+            "ПРИЛОЖЕНИЕ",
+        ]
+        positions = {}
+        for i, entry in enumerate(parsed):
+            if entry["index"] in skip:
+                continue
+            key = _structural_key((entry.get("text") or "").strip().upper())
+            if key in canonical and key not in positions:
+                positions[key] = i
+        ordered = sorted(positions.items(), key=lambda item: item[1])
+        highest_rank = -1
+        highest_title = None
+        for key, idx in ordered:
+            rank = canonical.index(key)
+            if rank < highest_rank:
+                issues.append(Issue(
+                    "structural_order", "warning",
+                    f"Структурные элементы расположены не по порядку: «{key}» должен "
+                    f"располагаться после «{highest_title}».",
+                    paragraph_index=idx, page_number=parsed[idx]["page_number"],
+                    excerpt=_excerpt(parsed[idx]["text"]),
+                ))
+            else:
+                highest_rank = rank
+                highest_title = key
+
+    # 19. table_format -- STO 6.2: the table caption sits above the table,
+    # left-aligned and without a paragraph indent ("Таблица N – Название");
+    # every table is referenced in the text before it appears; a split table
+    # continues under "Продолжение таблицы N"; empty cells are not allowed
+    # (a dash is used instead).
+    if enabled("table_format"):
+        blocks = list(_iter_body_blocks(document))
+        paragraph_paths = _paragraph_path_map(paragraphs)
+        block_para = []
+        last_para_idx = None
+        for kind, obj in blocks:
+            if kind == "p":
+                pid = _paragraph_index(paragraph_paths, obj)
+                block_para.append(pid)
+                if pid is not None:
+                    last_para_idx = pid
+            else:
+                block_para.append(last_para_idx)
+
+        captions = []
+        for bi, (kind, obj) in enumerate(blocks):
+            if kind != "p":
+                continue
+            pid = block_para[bi]
+            if pid is None or pid in skip:
+                continue
+            stripped = obj.text.strip()
+            cap = _parse_table_caption(stripped)
+            if cap is None:
+                continue
+            captions.append({
+                "block": bi,
+                "index": pid,
+                "paragraph": obj,
+                "text": stripped,
+                "cap": cap,
+            })
+
+        for item in captions:
+            paragraph = item["paragraph"]
+            cap = item["cap"]
+            reasons = []
+            if effective_alignment(paragraph) not in (
+                None,
+                WD_ALIGN_PARAGRAPH.LEFT,
+                WD_ALIGN_PARAGRAPH.JUSTIFY,
+            ):
+                reasons.append("название таблицы должно быть выровнено по левому краю")
+            indent = effective_first_line_indent(paragraph)
+            if indent is not None and abs(indent) > CM_TOLERANCE:
+                reasons.append("название таблицы не должно иметь абзацного отступа")
+            if cap["dash"] and cap["dash"] not in ALLOWED_CAPTION_DASHES:
+                reasons.append(f"номер и название таблицы должны разделяться тире «{CORRECT_CAPTION_DASH}»")
+            title = cap["title"]
+            if title:
+                if title.endswith("."):
+                    reasons.append("название таблицы не должно заканчиваться точкой")
+                first_alpha = next((ch for ch in title if ch.isalpha()), None)
+                if first_alpha and first_alpha.islower():
+                    reasons.append("название таблицы должно начинаться с прописной буквы")
+            if _next_table_block(blocks, item["block"]) is None:
+                reasons.append("после названия таблицы не найдена таблица")
+            if reasons:
+                issues.append(Issue(
+                    "table_format", "warning",
+                    f"Название таблицы «{_excerpt(item['text'], 60)}»: " + "; ".join(reasons) + ".",
+                    paragraph_index=item["index"],
+                    page_number=parsed[item["index"]]["page_number"],
+                    excerpt=_excerpt(item["text"]),
+                ))
+
+        # Numbering: flat ("Таблица 1", "Таблица 2"), by section
+        # ("Таблица 2.1") or by appendix ("Таблица А.1").
+        by_appendix = {}
+        for item in captions:
+            by_appendix.setdefault(item["cap"]["appendix_letter"], []).append(item)
+        for letter, group in by_appendix.items():
+            if any(len(item["cap"]["parts"]) == 2 for item in group):
+                by_section = {}
+                for item in group:
+                    section = item["cap"]["parts"][0] if len(item["cap"]["parts"]) == 2 else None
+                    by_section.setdefault(section, []).append(item)
+                sequence_groups = list(by_section.values())
+            else:
+                sequence_groups = [group]
+
+            for sequence_group in sequence_groups:
+                expected = 1
+                seen = set()
+                for item in sequence_group:
+                    seq = item["cap"]["parts"][-1]
+                    label = _figure_label(item["cap"])
+                    if seq in seen:
+                        issues.append(Issue(
+                            "table_format", "warning",
+                            f"Название таблицы «{_excerpt(item['text'], 60)}»: "
+                            f"повторяющийся номер таблицы {label}.",
+                            paragraph_index=item["index"],
+                            page_number=parsed[item["index"]]["page_number"],
+                            excerpt=_excerpt(item["text"]),
+                        ))
+                    elif seq != expected:
+                        issues.append(Issue(
+                            "table_format", "warning",
+                            f"Название таблицы «{_excerpt(item['text'], 60)}»: таблицы должны быть "
+                            f"пронумерованы по порядку (ожидался номер {expected}, обнаружен {label}).",
+                            paragraph_index=item["index"],
+                            page_number=parsed[item["index"]]["page_number"],
+                            excerpt=_excerpt(item["text"]),
+                        ))
+                    seen.add(seq)
+                    expected = seq + 1
+
+        # Every table must be referenced in the text before it appears.
+        caption_indices = {item["index"] for item in captions}
+        for item in captions:
+            label = _figure_label(item["cap"])
+            ref_re = re.compile(r"\bтаблиц\w*\s+" + re.escape(label) + r"\b", re.IGNORECASE)
+            first_ref_idx = None
+            for other_entry in parsed:
+                other_idx = other_entry["index"]
+                if other_idx in caption_indices or other_idx in skip:
+                    continue
+                if ref_re.search(paragraphs[other_idx].text):
+                    first_ref_idx = other_idx
+                    break
+            if first_ref_idx is None:
+                issues.append(Issue(
+                    "table_format", "warning",
+                    f"Таблица {label}: в тексте документа нет ссылки на эту таблицу "
+                    f"(например, «приведены в таблице {label}»).",
+                    paragraph_index=item["index"],
+                    page_number=parsed[item["index"]]["page_number"],
+                    excerpt=_excerpt(item["text"]),
+                ))
+            elif first_ref_idx > item["index"]:
+                issues.append(Issue(
+                    "table_format", "warning",
+                    f"Таблица {label}: ссылка на таблицу должна стоять в тексте до самой таблицы.",
+                    paragraph_index=item["index"],
+                    page_number=parsed[item["index"]]["page_number"],
+                    excerpt=_excerpt(item["text"]),
+                ))
+
+        table_labels = {}
+        table_by_label = {}
+        for item in captions:
+            table_block = _next_table_block(blocks, item["block"])
+            if table_block is not None:
+                label = _figure_label(item["cap"])
+                table_labels[table_block] = label
+                table_by_label[label] = table_block
+
+        # "Продолжение таблицы N" captions: left, no indent, no name/dot,
+        # immediately followed by the rest of the table, and with the header
+        # repeated (or the columns numbered) in the continuation.
+        for bi, (kind, obj) in enumerate(blocks):
+            if kind != "p":
+                continue
+            pid = block_para[bi]
+            if pid is None or pid in skip:
+                continue
+            stripped = obj.text.strip()
+            if not TABLE_CONTINUATION_LOOSE_RE.match(stripped):
+                continue
+            reasons = []
+            m = TABLE_CONTINUATION_RE.match(stripped)
+            if m is None:
+                reasons.append("строка продолжения должна иметь вид «Продолжение таблицы N» без названия")
+            elif m.group("dot"):
+                reasons.append("после номера таблицы не должно быть точки")
+            if effective_alignment(obj) not in (
+                None,
+                WD_ALIGN_PARAGRAPH.LEFT,
+                WD_ALIGN_PARAGRAPH.JUSTIFY,
+            ):
+                reasons.append("строка продолжения должна быть выровнена по левому краю")
+            indent = effective_first_line_indent(obj)
+            if indent is not None and abs(indent) > CM_TOLERANCE:
+                reasons.append("строка продолжения не должна иметь абзацного отступа")
+            next_table_block = _next_table_block(blocks, bi)
+            if next_table_block is None:
+                reasons.append("после строки продолжения не найдена таблица")
+            elif m is not None:
+                continuation_table = blocks[next_table_block][1]
+                original_block = table_by_label.get(m.group("num"))
+                repeated = _has_repeat_header(continuation_table)
+                if not repeated and original_block is not None:
+                    repeated = (
+                        _row_texts(continuation_table)
+                        == _row_texts(blocks[original_block][1])
+                    )
+                if not repeated:
+                    repeated = _row_is_numeric(_row_texts(continuation_table))
+                if not repeated:
+                    reasons.append(
+                        "в продолжении таблицы головка не повторена и графы не пронумерованы"
+                    )
+            if reasons:
+                issues.append(Issue(
+                    "table_format", "warning",
+                    f"Строка «{_excerpt(stripped, 60)}»: " + "; ".join(reasons) + ".",
+                    paragraph_index=pid, page_number=parsed[pid]["page_number"],
+                    excerpt=_excerpt(stripped),
+                ))
+
+        # Empty cells: a dash is required instead.
+        for bi, (kind, obj) in enumerate(blocks):
+            if kind != "tbl":
+                continue
+            pid = block_para[bi]
+            if pid is not None and pid in skip:
+                continue
+            empty_cells = [
+                (row + 1, col + 1)
+                for row, col, cell in _unique_table_cells(obj)
+                if _cell_is_empty(cell)
+            ]
+            if empty_cells:
+                label = table_labels.get(bi)
+                where = f"Таблица {label}" if label else "Таблица"
+                first = empty_cells[0]
+                issues.append(Issue(
+                    "table_format", "warning",
+                    f"{where}: {len(empty_cells)} пустых ячеек (например, строка {first[0]}, "
+                    f"графа {first[1]}); пустая ячейка должна содержать прочерк.",
+                    paragraph_index=pid if pid is not None else -1,
+                    page_number=parsed[pid]["page_number"] if pid is not None else None,
+                    excerpt="",
+                ))
+
+        # Header row: capital first letter, no trailing dot. "№ п/п" and
+        # purely numeric headers are skipped (they are common and valid).
+        for bi, (kind, obj) in enumerate(blocks):
+            if kind != "tbl" or bi not in table_labels:
+                continue
+            pid = block_para[bi]
+            if pid is not None and pid in skip:
+                continue
+            bad_columns = []
+            for column, text in enumerate(_row_texts(obj), start=1):
+                if not text or text.startswith("№"):
+                    continue
+                first_alpha = next((ch for ch in text if ch.isalpha()), None)
+                if first_alpha is None:
+                    continue
+                if first_alpha.islower() or text.endswith("."):
+                    bad_columns.append(column)
+            if bad_columns:
+                columns = ", ".join(str(column) for column in bad_columns)
+                issues.append(Issue(
+                    "table_format", "warning",
+                    f"Таблица {table_labels[bi]}: заголовки граф пишутся с прописной буквы "
+                    f"и без точки в конце (проверьте графы {columns}).",
+                    paragraph_index=pid if pid is not None else -1,
+                    page_number=parsed[pid]["page_number"] if pid is not None else None,
+                    excerpt="",
+                ))
+
+    # 20. formula_format -- STO 6.3: the formula is a separate centred line
+    # with a free line above and below, numbered "(N)" at the end, referenced
+    # in the text before it, explained under "где" without a colon, typed in
+    # the Word equation editor, and without "*"/"•" multiplication signs.
+    if enabled("formula_format"):
+        formulas = [
+            (entry, paragraphs[entry["index"]])
+            for entry in parsed
+            if entry["index"] in formula_indices
+        ]
+
+        def _space_pt(value):
+            try:
+                return value.pt if value is not None else 0
+            except Exception:
+                return 0
+
+        numbered_formulas = []
+        for entry, paragraph in formulas:
+            idx = entry["index"]
+            text = paragraph.text.strip()
+            reasons = []
+            number = _formula_number(text)
+            alignment = effective_alignment(paragraph)
+            # A line with tab stops, a number and an equation object is the
+            # usual Word way to centre the formula and put "(N)" at the right
+            # edge; the paragraph alignment itself can be right or justified.
+            centered = alignment == WD_ALIGN_PARAGRAPH.CENTER or (
+                number is not None
+                and "\t" in paragraph.text
+                and (
+                    alignment == WD_ALIGN_PARAGRAPH.RIGHT
+                    or _paragraph_has_math(paragraph)
+                )
+            )
+            if not centered:
+                reasons.append("формула должна быть выровнена по центру")
+
+            previous_is_blank = idx > 0 and _is_blank_for_empty_space(paragraphs[idx - 1])
+            next_is_blank = (
+                idx + 1 < len(paragraphs)
+                and _is_blank_for_empty_space(paragraphs[idx + 1])
+            )
+            at_page_start = _starts_new_page(parsed, idx)
+            next_starts_new_page = (
+                idx + 1 < len(parsed) and _starts_new_page(parsed, idx + 1)
+            )
+            if (
+                not previous_is_blank
+                and not at_page_start
+                and _space_pt(paragraph.paragraph_format.space_before) <= 0
+            ):
+                reasons.append("перед формулой должна быть свободная строка")
+            if (
+                not next_is_blank
+                and not next_starts_new_page
+                and _space_pt(paragraph.paragraph_format.space_after) <= 0
+            ):
+                reasons.append("после формулы должна быть свободная строка")
+
+            if "*" in text or "•" in text:
+                reasons.append("знаки умножения «*» и «•» не применяются")
+
+            if not _paragraph_has_math(paragraph) and "=" in text:
+                reasons.append("формула должна быть набрана в редакторе формул Word")
+
+            if number is None and re.search(r"\d\s*\)\s*$", text):
+                reasons.append("номер формулы должен быть в круглых скобках, например «(1)»")
+            elif number is not None:
+                numbered_formulas.append((entry, paragraph, number))
+
+            if reasons:
+                issues.append(Issue(
+                    "formula_format", "warning",
+                    f"Формула «{_excerpt(text, 60)}»: " + "; ".join(reasons) + ".",
+                    paragraph_index=idx, page_number=entry["page_number"],
+                    excerpt=_excerpt(text),
+                ))
+
+        # Sequential numbering for flat "(1)", "(2)", ... (section/appendix
+        # numbering is not sequence-checked here).
+        expected = 1
+        seen_numbers = set()
+        for entry, paragraph, number in numbered_formulas:
+            if not number.isdigit():
+                continue
+            seq = int(number)
+            if seq in seen_numbers:
+                issues.append(Issue(
+                    "formula_format", "warning",
+                    f"Формула «{_excerpt(paragraph.text.strip(), 60)}»: "
+                    f"повторяющийся номер формулы ({number}).",
+                    paragraph_index=entry["index"], page_number=entry["page_number"],
+                    excerpt=_excerpt(paragraph.text),
+                ))
+            elif seq != expected:
+                if seq > expected:
+                    missing = (
+                        str(expected) if seq == expected + 1
+                        else f"{expected}–{seq - 1}"
+                    )
+                    detail = (
+                        f"пропущены номера формул {missing} "
+                        f"(обнаружена формула {number})."
+                    )
+                else:
+                    detail = (
+                        f"нарушен порядок нумерации (ожидался номер {expected}, "
+                        f"обнаружен {number})."
+                    )
+                issues.append(Issue(
+                    "formula_format", "warning",
+                    f"Формула «{_excerpt(paragraph.text.strip(), 60)}»: " + detail,
+                    paragraph_index=entry["index"], page_number=entry["page_number"],
+                    excerpt=_excerpt(paragraph.text),
+                ))
+            seen_numbers.add(seq)
+            expected = seq + 1
+
+        # Every numbered formula must be referenced before it appears. A
+        # reference can be "по формуле (4)" or just "(4)" ("матрицей (4)").
+        for entry, paragraph, number in numbered_formulas:
+            ref_re = re.compile(
+                r"(?:формул\w*\s*\(?\s*" + re.escape(number) + r"\s*\)?"
+                r"|\(\s*" + re.escape(number) + r"\s*\))",
+                re.IGNORECASE,
+            )
+            first_ref_idx = None
+            for other_entry in parsed:
+                other_idx = other_entry["index"]
+                if other_idx in formula_indices or other_idx in skip:
+                    continue
+                if ref_re.search(paragraphs[other_idx].text):
+                    first_ref_idx = other_idx
+                    break
+            if first_ref_idx is None:
+                issues.append(Issue(
+                    "formula_format", "warning",
+                    f"Формула ({number}): в тексте нет ссылки на эту формулу "
+                    f"(например, «по формуле ({number})»).",
+                    paragraph_index=entry["index"], page_number=entry["page_number"],
+                    excerpt=_excerpt(paragraph.text),
+                ))
+            elif first_ref_idx > entry["index"]:
+                issues.append(Issue(
+                    "formula_format", "warning",
+                    f"Формула ({number}): ссылка должна стоять в тексте до формулы.",
+                    paragraph_index=entry["index"], page_number=entry["page_number"],
+                    excerpt=_excerpt(paragraph.text),
+                ))
+
+        # "где ..." explanations: no colon, no "*"/"•", directly after a formula.
+        for i, entry in enumerate(parsed):
+            idx = entry["index"]
+            if idx in skip:
+                continue
+            paragraph = paragraphs[idx]
+            text = paragraph.text.strip()
+            if not WHERE_RE.match(text):
+                continue
+            reasons = []
+            if ":" in text[:40]:
+                reasons.append("после «где» не ставится двоеточие")
+            if "*" in text or "•" in text:
+                reasons.append("знаки умножения «*» и «•» не применяются")
+            j = i - 1
+            while j >= 0 and _is_blank_for_empty_space(paragraphs[parsed[j]["index"]]):
+                j -= 1
+            if j < 0 or parsed[j]["index"] not in formula_indices:
+                reasons.append("пояснения «где» должны идти после формулы")
+            if reasons:
+                issues.append(Issue(
+                    "formula_format", "warning",
+                    f"Пояснения «{_excerpt(text, 60)}»: " + "; ".join(reasons) + ".",
+                    paragraph_index=idx, page_number=entry["page_number"],
+                    excerpt=_excerpt(text),
+                ))
+
+    # 21. referat_format -- STO 5.3: the referat goes after the assignment and
+    # before the contents, is not listed in the contents, starts with the
+    # volume line, then 5-15 upper-case keywords, then the abstract text
+    # (no more than 850 characters).
+    if enabled("referat_format"):
+        zone = _structural_zone(parsed, "РЕФЕРАТ")
+        if zone is None:
+            issues.append(Issue(
+                "referat_format", "warning",
+                "Не найден обязательный структурный элемент «РЕФЕРАТ».",
+                paragraph_index=-1, page_number=None, excerpt="",
+            ))
+        else:
+            start, end = zone
+            heading_entry = parsed[start]
+            toc_zone = _structural_zone(parsed, "СОДЕРЖАНИЕ") or _structural_zone(parsed, "ОГЛАВЛЕНИЕ")
+            if toc_zone is not None:
+                if toc_zone[0] < start:
+                    issues.append(Issue(
+                        "referat_format", "warning",
+                        "Реферат должен располагаться после задания и перед содержанием.",
+                        paragraph_index=start, page_number=heading_entry["page_number"],
+                        excerpt=_excerpt(parsed[start]["text"]),
+                    ))
+                listed_in_toc = any(
+                    "реферат" in (parsed[j].get("text") or "").lower()
+                    for j in range(toc_zone[0] + 1, toc_zone[1])
+                )
+                if listed_in_toc:
+                    issues.append(Issue(
+                        "referat_format", "warning",
+                        "Реферат не включается в содержание.",
+                        paragraph_index=start, page_number=heading_entry["page_number"],
+                        excerpt=_excerpt(parsed[start]["text"]),
+                    ))
+
+            body_entries = [
+                (parsed[j], paragraphs[parsed[j]["index"]])
+                for j in range(start + 1, end)
+                if paragraphs[parsed[j]["index"]].text.strip()
+            ]
+
+            volume_entry = body_entries[0] if body_entries else None
+            if volume_entry is None or not _looks_like_volume_line(volume_entry[1].text.strip()):
+                issues.append(Issue(
+                    "referat_format", "warning",
+                    "В реферате нет первой строки со сведениями об объёме "
+                    "(количество страниц, рисунков, таблиц и источников).",
+                    paragraph_index=start, page_number=heading_entry["page_number"],
+                    excerpt=_excerpt(paragraphs[start].text),
+                ))
+
+            keywords_entry = next(
+                ((e, p) for e, p in body_entries if KEYWORDS_RE.match(p.text.strip())),
+                None,
+            )
+            if keywords_entry is None:
+                # The template example has no "Ключевые слова:" label: it is
+                # just an uppercase comma-separated line after the volume line.
+                for candidate in body_entries[1:4]:
+                    if _looks_like_keywords(candidate[1].text):
+                        keywords_entry = candidate
+                        break
+            if keywords_entry is None:
+                issues.append(Issue(
+                    "referat_format", "warning",
+                    "В реферате не найдены ключевые слова (строка прописными буквами через запятую).",
+                    paragraph_index=start, page_number=heading_entry["page_number"],
+                    excerpt=_excerpt(paragraphs[start].text),
+                ))
+            else:
+                kw_entry, kw_paragraph = keywords_entry
+                kw_text = kw_paragraph.text.strip()
+                content = KEYWORDS_RE.sub("", kw_text).strip()
+                items = [item.strip() for item in re.split(r"[,;]", content) if item.strip()]
+                reasons = []
+                if not (5 <= len(items) <= 15):
+                    reasons.append(
+                        f"ключевых слов должно быть от 5 до 15 (обнаружено {len(items)})"
+                    )
+                if any(any(ch.islower() for ch in item) for item in items):
+                    reasons.append("ключевые слова печатаются прописными буквами")
+                if kw_text.rstrip().endswith("."):
+                    reasons.append("точка в конце перечня ключевых слов не ставится")
+                if SOFT_HYPHEN in kw_text:
+                    reasons.append("переносы слов в ключевых словах не допускаются")
+                indent = effective_first_line_indent(kw_paragraph)
+                if indent is None:
+                    reasons.append("ключевые слова печатаются с абзацного отступа 1.25 см")
+                elif abs(indent - EXPECTED_INDENT) > INDENT_TOLERANCE:
+                    reasons.append(
+                        f"абзацный отступ ключевых слов должен быть 1.25 см, "
+                        f"обнаружено {round(indent / Cm(1), 2)} см"
+                    )
+                if reasons:
+                    issues.append(Issue(
+                        "referat_format", "warning",
+                        f"Ключевые слова «{_excerpt(kw_text, 60)}»: " + "; ".join(reasons) + ".",
+                        paragraph_index=kw_entry["index"],
+                        page_number=kw_entry["page_number"],
+                        excerpt=_excerpt(kw_text),
+                    ))
+
+            excluded_indices = {
+                entry["index"] for entry, _ in body_entries[:1]
+            }
+            if keywords_entry is not None:
+                excluded_indices.add(keywords_entry[0]["index"])
+            abstract_text = " ".join(
+                paragraph.text.strip()
+                for entry, paragraph in body_entries
+                if entry["index"] not in excluded_indices
+            )
+            if len(abstract_text) > 850:
+                issues.append(Issue(
+                    "referat_format", "info",
+                    f"Текст реферата занимает {len(abstract_text)} знаков, "
+                    "рекомендуемый объём — не более 850 знаков (это рекомендация, не ошибка).",
+                    paragraph_index=start, page_number=heading_entry["page_number"],
+                    excerpt=_excerpt(abstract_text, 60),
+                ))
+
+    # 22. source_format -- STO 5.9/6.4: numbered bibliography entries, Arabic
+    # numerals without a dot, in-text [3] / [10, с. 96] references, sources
+    # numbered in order of first mention, and at least one source from the
+    # last five years.
+    if enabled("source_format"):
+        zone = _structural_zone(parsed, "СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ")
+        if zone is None:
+            issues.append(Issue(
+                "source_format", "warning",
+                "Не найден структурный элемент «СПИСОК ИСПОЛЬЗОВАННЫХ ИСТОЧНИКОВ».",
+                paragraph_index=-1, page_number=None, excerpt="",
+            ))
+        else:
+            start, end = zone
+            entries = [
+                (parsed[j], parsed[j]["text"].strip())
+                for j in range(start + 1, end)
+                if parsed[j]["text"].strip()
+            ]
+            if not entries:
+                issues.append(Issue(
+                    "source_format", "warning",
+                    "Список использованных источников пуст.",
+                    paragraph_index=start, page_number=parsed[start]["page_number"],
+                    excerpt=_excerpt(parsed[start]["text"]),
+                ))
+
+            numbers = {}
+            expected = 1
+            years = []
+            for entry, text in entries:
+                m = SOURCE_ENTRY_RE.match(text)
+                if not m:
+                    # A paragraph without a number is only treated as a
+                    # malformed source if it actually looks bibliographic;
+                    # otherwise it's an instruction/example line.
+                    if (
+                        SOURCE_YEAR_RE.search(text)
+                        or "[Текст]" in text
+                        or "//" in text
+                    ):
+                        issues.append(Issue(
+                            "source_format", "warning",
+                            f"Источник «{_excerpt(text, 60)}» должен начинаться с порядкового номера.",
+                            paragraph_index=entry["index"], page_number=entry["page_number"],
+                            excerpt=_excerpt(text),
+                        ))
+                    continue
+                number = int(m.group("num"))
+                if m.group("sep"):
+                    issues.append(Issue(
+                        "source_format", "warning",
+                        f"Источник «{_excerpt(text, 60)}»: номер источника пишется без точки.",
+                        paragraph_index=entry["index"], page_number=entry["page_number"],
+                        excerpt=_excerpt(text),
+                    ))
+                if number in numbers:
+                    issues.append(Issue(
+                        "source_format", "warning",
+                        f"Источник «{_excerpt(text, 60)}»: повторяющийся номер {number}.",
+                        paragraph_index=entry["index"], page_number=entry["page_number"],
+                        excerpt=_excerpt(text),
+                    ))
+                elif number != expected:
+                    issues.append(Issue(
+                        "source_format", "warning",
+                        f"Источник «{_excerpt(text, 60)}»: источники должны быть "
+                        f"пронумерованы по порядку (ожидался номер {expected}, обнаружен {number}).",
+                        paragraph_index=entry["index"], page_number=entry["page_number"],
+                        excerpt=_excerpt(text),
+                    ))
+                numbers[number] = text
+                expected = number + 1
+
+                year_match = SOURCE_YEAR_RE.search(text)
+                if year_match:
+                    years.append(int(year_match.group(0)))
+                else:
+                    issues.append(Issue(
+                        "source_format", "warning",
+                        f"Источник «{_excerpt(text, 60)}»: не указан год издания.",
+                        paragraph_index=entry["index"], page_number=entry["page_number"],
+                        excerpt=_excerpt(text),
+                    ))
+
+                indent = effective_first_line_indent(paragraphs[entry["index"]])
+                if indent is None:
+                    issues.append(Issue(
+                        "source_format", "warning",
+                        f"Источник «{_excerpt(text, 60)}»: нужен абзацный отступ 1.25 см.",
+                        paragraph_index=entry["index"], page_number=entry["page_number"],
+                        excerpt=_excerpt(text),
+                    ))
+                elif abs(indent - EXPECTED_INDENT) > INDENT_TOLERANCE:
+                    issues.append(Issue(
+                        "source_format", "warning",
+                        f"Источник «{_excerpt(text, 60)}»: абзацный отступ должен быть "
+                        f"1.25 см, обнаружено {round(indent / Cm(1), 2)} см.",
+                        paragraph_index=entry["index"], page_number=entry["page_number"],
+                        excerpt=_excerpt(text),
+                    ))
+
+            references = []
+            for entry in parsed:
+                idx = entry["index"]
+                if idx in skip or start <= idx < end:
+                    continue
+                for match in SOURCE_REF_RE.finditer(entry.get("text") or ""):
+                    references.append((idx, int(match.group("num"))))
+
+            referenced = {number for _, number in references}
+            if entries and not references:
+                issues.append(Issue(
+                    "source_format", "warning",
+                    "В тексте нет ссылок на список использованных источников "
+                    "(например, «[3]» или «[10, с. 96]»).",
+                    paragraph_index=start, page_number=parsed[start]["page_number"],
+                    excerpt=_excerpt(parsed[start]["text"]),
+                ))
+            else:
+                unreferenced = sorted(number for number in numbers if number not in referenced)
+                if unreferenced:
+                    issues.append(Issue(
+                        "source_format", "warning",
+                        "В тексте нет ссылок на источники: "
+                        + ", ".join(f"[{number}]" for number in unreferenced) + ".",
+                        paragraph_index=start, page_number=parsed[start]["page_number"],
+                        excerpt=_excerpt(parsed[start]["text"]),
+                    ))
+                missing = sorted(number for number in referenced if number not in numbers)
+                if missing:
+                    issues.append(Issue(
+                        "source_format", "warning",
+                        "В тексте есть ссылки на отсутствующие источники: "
+                        + ", ".join(f"[{number}]" for number in missing) + ".",
+                        paragraph_index=-1, page_number=None, excerpt="",
+                    ))
+                seen = set()
+                highest = 0
+                for idx, number in references:
+                    if number in seen:
+                        continue
+                    if number < highest:
+                        issues.append(Issue(
+                            "source_format", "warning",
+                            f"Источник [{number}] впервые упомянут после источника [{highest}], "
+                            "а источники нумеруются в порядке первого упоминания.",
+                            paragraph_index=idx,
+                            page_number=parsed[idx]["page_number"],
+                            excerpt=_excerpt(parsed[idx]["text"]),
+                        ))
+                    seen.add(number)
+                    highest = max(highest, number)
+
+            current_year = datetime.date.today().year
+            if years and not any(year >= current_year - 5 for year in years):
+                issues.append(Issue(
+                    "source_format", "warning",
+                    "Среди источников нет публикаций за последние 5 лет "
+                    f"(после {current_year - 5} года).",
+                    paragraph_index=start, page_number=parsed[start]["page_number"],
+                    excerpt=_excerpt(parsed[start]["text"]),
+                ))
+
+    # 23. appendix_format -- STO 5.10: appendix letter (А, Б, В... without
+    # Ё, З, Й, О, Ч, Ъ, Ы, Ь), a centred title below the heading, a reference
+    # in the text, and appendices referenced in their order.
+    if enabled("appendix_format"):
+        appendices = []
+        for i, entry in enumerate(parsed):
+            if entry["index"] in skip:
+                continue
+            m = APPENDIX_HEADING_RE.match((entry.get("text") or "").strip().upper())
+            if m:
+                appendices.append((i, entry, m.group("letter")))
+
+        previous_position = -1
+        reference_positions = []
+        for i, entry, letter in appendices:
+            idx = entry["index"]
+            reasons = []
+
+            if letter in APPENDIX_FORBIDDEN:
+                reasons.append(f"буква «{letter}» не используется для обозначения приложений")
+            elif letter in APPENDIX_LETTERS:
+                position = APPENDIX_LETTERS.index(letter)
+                if position <= previous_position:
+                    reasons.append("приложения обозначаются по порядку: А, Б, В, …")
+                previous_position = max(previous_position, position)
+            else:
+                reasons.append(f"буква «{letter}» не используется для обозначения приложений")
+
+            j = i + 1
+            while j < len(parsed) and not (parsed[j].get("text") or "").strip():
+                j += 1
+            next_text = (parsed[j].get("text") or "").strip() if j < len(parsed) else ""
+            # A table/figure caption immediately under "ПРИЛОЖЕНИЕ А" is not
+            # the appendix title: for a table appendix the caption itself is
+            # left-aligned, and the appendix heading is checked separately.
+            next_is_caption = (
+                _parse_table_caption(next_text) is not None
+                or _parse_figure_caption(next_text) is not None
+                or TABLE_CONTINUATION_LOOSE_RE.match(next_text) is not None
+            )
+            if next_is_caption:
+                pass
+            elif (
+                j >= len(parsed)
+                or _structural_key(next_text.upper()) is not None
+            ):
+                reasons.append("после строки «ПРИЛОЖЕНИЕ …» должен быть заголовок приложения")
+            else:
+                title_paragraph = paragraphs[parsed[j]["index"]]
+                title_text = title_paragraph.text.strip()
+                if effective_alignment(title_paragraph) != WD_ALIGN_PARAGRAPH.CENTER:
+                    reasons.append("заголовок приложения должен быть выровнен по центру")
+                first_alpha = next((ch for ch in title_text if ch.isalpha()), None)
+                if first_alpha and first_alpha.islower():
+                    reasons.append("заголовок приложения должен начинаться с прописной буквы")
+
+            ref_re = re.compile(
+                r"приложени\w*\s+" + re.escape(letter) + r"\b",
+                re.IGNORECASE,
+            )
+            first_ref_idx = None
+            for other_entry in parsed:
+                other_idx = other_entry["index"]
+                if other_idx >= idx:
+                    break
+                if other_idx in skip:
+                    continue
+                if ref_re.search(paragraphs[other_idx].text):
+                    first_ref_idx = other_idx
+                    break
+            if first_ref_idx is None:
+                reasons.append(f"в тексте нет ссылки на приложение {letter}")
+            else:
+                order = APPENDIX_LETTERS.index(letter) if letter in APPENDIX_LETTERS else 999
+                reference_positions.append((order, first_ref_idx, entry, letter))
+
+            if reasons:
+                issues.append(Issue(
+                    "appendix_format", "warning",
+                    f"Приложение {letter}: " + "; ".join(reasons) + ".",
+                    paragraph_index=idx, page_number=entry["page_number"],
+                    excerpt=_excerpt(entry["text"]),
+                ))
+
+        highest_ref = -1
+        for _, first_ref_idx, entry, letter in sorted(reference_positions):
+            if first_ref_idx < highest_ref:
+                issues.append(Issue(
+                    "appendix_format", "warning",
+                    f"Ссылки на приложения должны идти в порядке приложений "
+                    f"(приложение {letter} упомянуто раньше предыдущего).",
+                    paragraph_index=entry["index"], page_number=entry["page_number"],
+                    excerpt=_excerpt(entry["text"]),
+                ))
+            highest_ref = max(highest_ref, first_ref_idx)
+
+    # 24. definitions_format -- STO 5.8: abbreviations and symbols are listed
+    # one per line in alphabetical order, the expansion separated by a dash.
+    if enabled("definitions_format"):
+        zone = _structural_zone(parsed, "ОПРЕДЕЛЕНИЯ, ОБОЗНАЧЕНИЯ И СОКРАЩЕНИЯ")
+        if zone is not None:
+            start, end = zone
+            entries = [
+                (parsed[j], parsed[j]["text"].strip())
+                for j in range(start + 1, end)
+                if parsed[j]["text"].strip()
+            ]
+            previous_rank = None
+            for entry, text in entries:
+                m = DEFINITION_ENTRY_RE.match(text)
+                if not m:
+                    if DEFINITION_BAD_SEPARATOR_RE.match(text):
+                        issues.append(Issue(
+                            "definitions_format", "warning",
+                            f"Запись «{_excerpt(text, 60)}»: расшифровка отделяется тире «-», а не двоеточием.",
+                            paragraph_index=entry["index"], page_number=entry["page_number"],
+                            excerpt=_excerpt(text),
+                        ))
+                    continue
+                term = m.group("term").strip()
+                first = term[0]
+                rank = (
+                    CYRILLIC_ORDER.index(first)
+                    if first in CYRILLIC_ORDER else 1000 + ord(first)
+                )
+                if previous_rank is not None and rank < previous_rank:
+                    issues.append(Issue(
+                        "definitions_format", "warning",
+                        f"Запись «{_excerpt(text, 60)}»: сокращения располагаются "
+                        "в алфавитном порядке.",
+                        paragraph_index=entry["index"], page_number=entry["page_number"],
+                        excerpt=_excerpt(text),
+                    ))
+                previous_rank = rank
+
+    # 25. toc_field -- the contents must be a Word TOC field so it can be
+    # updated ("Обновить поле") instead of a hand-typed list.
+    if enabled("toc_field"):
+        toc_zone = _structural_zone(parsed, "СОДЕРЖАНИЕ") or _structural_zone(parsed, "ОГЛАВЛЕНИЕ")
+        if toc_zone is not None and not _has_toc_field(document):
+            start = toc_zone[0]
+            issues.append(Issue(
+                "toc_field", "warning",
+                "Содержание должно быть полем TOC Word, чтобы обновляться автоматически "
+                "(«Обновить поле» → «Обновить целиком»).",
+                paragraph_index=start, page_number=parsed[start]["page_number"],
+                excerpt=_excerpt(parsed[start]["text"]),
+            ))
+
+    # 26. document_volume -- the assignment requires at least 25 pages of the
+    # descriptive part. Reported as info because the fallback page count is
+    # approximate when LibreOffice is not available.
+    if enabled("document_volume"):
+        page_count = compute_page_count(parsed)
+        metadata_pages = _metadata_page_count(document)
+        # The heuristic undercounts documents without LibreOffice; Word's
+        # app.xml <Pages> is a useful second estimate. Use the larger one so
+        # a short heuristic doesn't produce a false "too short" finding.
+        effective_pages = max(page_count, metadata_pages or 0)
+        if effective_pages < 25:
+            issues.append(Issue(
+                "document_volume", "info",
+                f"Объём документа — {effective_pages} с., требуется не менее 25 с. "
+                "описательной части.",
                 paragraph_index=-1, page_number=None, excerpt="",
             ))
 

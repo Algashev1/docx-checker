@@ -16,6 +16,8 @@ visual page number -- see README for details.
 
 from docx.oxml.ns import qn
 
+from .docx_format import effective_page_break_before
+
 
 WD_PAGE_BREAK = "page"
 
@@ -45,10 +47,11 @@ def is_heading_style(style_name: str) -> bool:
 
 def build_section_start_paragraph_ids(document):
     """
-    Map each body paragraph element to whether it is the very first paragraph
-    of a new section (sections after the first start a new page).
-    Returns a set of paragraph element ids (python id() of the lxml element)
-    that are the first paragraph following a sectPr break.
+    Return the set of XPath paths of the body paragraphs that are the very
+    first paragraph of a new section (sections after the first start a new
+    page). Paths are used instead of object ids: lxml creates temporary
+    proxies for the same XML node, and a bare id() can be reused after the
+    proxy is garbage-collected.
     """
     # Body-level sectPr (not the one inside the last paragraph) marks a section
     # break placed on the paragraph that *contains* it. In python-docx, a
@@ -58,32 +61,34 @@ def build_section_start_paragraph_ids(document):
     # So: the paragraph *after* one containing an inline sectPr starts a new page.
     body = document.element.body
     para_elements = body.findall(qn("w:p"))
-    new_section_start_ids = set()
+    new_section_start_paths = set()
     trigger_next = False
     for p in para_elements:
         if trigger_next:
-            new_section_start_ids.add(id(p))
+            new_section_start_paths.add(p.getroottree().getpath(p))
             trigger_next = False
         ppr = p.find(qn("w:pPr"))
         if ppr is not None and ppr.find(qn("w:sectPr")) is not None:
             trigger_next = True
-    return new_section_start_ids
+    return new_section_start_paths
 
 
 def parse_paragraphs(document):
     """
     Returns a list of dicts:
-      {index, text, page_number, is_heading, style_name, alignment, has_page_break_before}
+      {index, text, page_number, is_heading, style_name, alignment,
+       has_page_break_before, page_break_before, starts_new_page}
     """
-    section_start_ids = build_section_start_paragraph_ids(document)
+    section_start_paths = build_section_start_paragraph_ids(document)
     result = []
     page = 1
     for idx, paragraph in enumerate(document.paragraphs):
         p_elem = paragraph._p
-        starts_new_section = id(p_elem) in section_start_ids
+        starts_new_section = p_elem.getroottree().getpath(p_elem) in section_start_paths
+        page_break_before = effective_page_break_before(paragraph)
         has_break = _paragraph_has_page_break(paragraph)
 
-        if starts_new_section and idx != 0:
+        if idx != 0 and (starts_new_section or page_break_before):
             page += 1
 
         style_name = _style_name(paragraph)
@@ -97,6 +102,8 @@ def parse_paragraphs(document):
             "style_name": style_name,
             "alignment": int(paragraph.alignment) if paragraph.alignment is not None else None,
             "has_page_break_before": has_break,
+            "page_break_before": page_break_before,
+            "starts_new_page": bool(starts_new_section or page_break_before),
         }
         result.append(entry)
 

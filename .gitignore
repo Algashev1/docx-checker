@@ -22,3 +22,14 @@ Thumbs.db
 
 # Env / secrets
 .env
+
+# Local scratch space
+/tmp/
+/vendor/
+/backend/tests/tmp*/
+
+# Generated demo/report artifacts
+/checked_reports*/
+/6131_*.docx
+/Анализ_*.docx
+/Анализ_*.pdf

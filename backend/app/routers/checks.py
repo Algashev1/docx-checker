@@ -1,9 +1,14 @@
 from fastapi import APIRouter, Depends, HTTPException, Query
+from fastapi.responses import FileResponse
 from sqlalchemy.orm import Session
+from starlette.background import BackgroundTask
+import os
+import tempfile
 import docx as docx_lib
 
 from .. import models, schemas, security
 from ..database import get_db
+from ..docx_comments import build_commented_docx
 from ..rule_engine import run_checks, run_checks_no_rules
 
 router = APIRouter(prefix="/api/checks", tags=["checks"])
@@ -144,6 +149,65 @@ def list_checks(
             requested_by_email=requester.email if requester else None,
         ))
     return result
+
+
+@router.get("/{check_id}/commented-docx")
+def download_commented_docx(
+    check_id: int,
+    current_user: models.User = Depends(security.get_current_user),
+    db: Session = Depends(get_db),
+):
+    """Return a copy of the checked document with native Word comments."""
+    run = db.query(models.CheckRun).filter(models.CheckRun.id == check_id).first()
+    if not run:
+        raise HTTPException(status_code=404, detail="Проверка не найдена")
+    if run.requested_by != current_user.id and current_user.role != "admin":
+        raise HTTPException(status_code=403, detail="Нет доступа к этой проверке")
+
+    doc_row = db.query(models.Document).filter(models.Document.id == run.document_id).first()
+    if not doc_row or not os.path.exists(doc_row.stored_path):
+        raise HTTPException(status_code=404, detail="Исходный документ не найден")
+
+    issue_rows = db.query(models.Issue).filter(models.Issue.check_run_id == run.id).all()
+    if not issue_rows:
+        raise HTTPException(status_code=400, detail="В этой проверке нет замечаний")
+
+    rules = db.query(models.Rule).filter(models.Rule.rule_set_id == run.ruleset_id).all()
+    rule_names = {rule.code: rule.name for rule in rules}
+
+    fd, output_path = tempfile.mkstemp(prefix="commented_", suffix=".docx")
+    os.close(fd)
+    try:
+        result = build_commented_docx(
+            doc_row.stored_path,
+            issue_rows,
+            output_path,
+            rule_names=rule_names,
+        )
+    except Exception as exc:
+        if os.path.exists(output_path):
+            os.remove(output_path)
+        raise HTTPException(status_code=500, detail=f"Не удалось собрать документ с комментариями: {exc}")
+
+    if result["comments"] == 0:
+        os.remove(output_path)
+        raise HTTPException(
+            status_code=400,
+            detail="Все замечания относятся к документу целиком; привязать комментарии к абзацам не удалось",
+        )
+
+    stem = os.path.splitext(doc_row.original_filename)[0]
+    download_name = f"{stem}_с_замечаниями.docx"
+    return FileResponse(
+        output_path,
+        media_type="application/vnd.openxmlformats-officedocument.wordprocessingml.document",
+        filename=download_name,
+        headers={
+            "X-Comments-Added": str(result["comments"]),
+            "X-Issues-Skipped": str(result["skipped"]),
+        },
+        background=BackgroundTask(os.remove, output_path),
+    )
 
 
 @router.get("/{check_id}", response_model=schemas.CheckRunDetailOut)
