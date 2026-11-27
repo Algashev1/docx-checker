@@ -27,6 +27,9 @@ Thumbs.db
 /tmp/
 /vendor/
 /backend/tests/tmp*/
+/.venv/
+/.npm-cache/
+/.piptmp/
 
 # Generated demo/report artifacts
 /checked_reports*/
