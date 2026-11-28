@@ -33,21 +33,27 @@ spacing artifacts and is good enough since we only need to know *which page*
 a paragraph landed on, not an exact character offset.
 """
 
+import glob
 import os
 import shutil
 import subprocess
 import tempfile
+import time
 
 
 # Windows installer for LibreOffice doesn't add soffice.exe to PATH by
 # default, so shutil.which("soffice") misses it even when it's installed.
-# Fall back to checking the standard install locations.
+# Fall back to checking the standard install locations and the LibreOffice
+# bundled with the Bionic document processor.
 _WINDOWS_FALLBACK_PATHS = [
     r"C:\Program Files\LibreOffice\program\soffice.exe",
     r"C:\Program Files (x86)\LibreOffice\program\soffice.exe",
 ]
+_WINDOWS_FALLBACK_GLOBS = [
+    r"C:\Program Files\Bionic\resources\app\.webpack-bionic\bin\extensions\frameworks\office-document-processor-*\LibreOffice\program\soffice.exe",
+]
 
-SOFFICE_TIMEOUT_SECONDS = 25
+SOFFICE_TIMEOUT_SECONDS = 90
 # Only compare this many leading characters (after stripping all whitespace)
 # of a paragraph when searching for it inside the rendered page text -- long
 # paragraphs can have tiny wording/formatting differences after rendering, so
@@ -82,6 +88,10 @@ def _find_soffice_binary():
     for path in _WINDOWS_FALLBACK_PATHS:
         if os.path.exists(path):
             return path
+    for pattern in _WINDOWS_FALLBACK_GLOBS:
+        matches = sorted(glob.glob(pattern), reverse=True)
+        if matches:
+            return matches[0]
     return None
 
 
@@ -105,7 +115,14 @@ def _convert_to_pdf(docx_path: str, out_dir: str):
         return None
     base = os.path.splitext(os.path.basename(docx_path))[0]
     pdf_path = os.path.join(out_dir, base + ".pdf")
-    return pdf_path if os.path.exists(pdf_path) else None
+    # LibreOffice can detach and finish the conversion after the launcher
+    # process returns, so poll for the result instead of checking once.
+    deadline = time.time() + SOFFICE_TIMEOUT_SECONDS
+    while time.time() < deadline:
+        if os.path.exists(pdf_path):
+            return pdf_path
+        time.sleep(0.25)
+    return None
 
 
 def convert_docx_to_pdf(docx_path: str, out_dir: str):
