@@ -8,6 +8,7 @@ export default function DocxPreview({ checkId }) {
 
   useEffect(() => {
     let cancelled = false;
+    let removeScaleListener = () => {};
     const container = containerRef.current;
     if (!container) return undefined;
     container.innerHTML = '';
@@ -18,7 +19,6 @@ export default function DocxPreview({ checkId }) {
         const blob = await api.getCommentedDocx(checkId);
         if (cancelled) return;
         await renderAsync(blob, container, null, {
-          className: 'docx-preview-document',
           inWrapper: true,
           breakPages: true,
           ignoreWidth: false,
@@ -29,6 +29,23 @@ export default function DocxPreview({ checkId }) {
           renderComments: true,
           useBase64URL: true,
         });
+        if (cancelled) return;
+
+        const applyScale = () => {
+          const wrapper = container.querySelector('.docx-wrapper');
+          const page = wrapper?.querySelector('section.docx');
+          if (!wrapper || !page) return;
+          const pageWidth = page.offsetWidth || page.getBoundingClientRect().width;
+          const available = container.clientWidth - 24;
+          if (pageWidth > available && available > 0) {
+            wrapper.style.zoom = String(available / pageWidth);
+          } else {
+            wrapper.style.zoom = '';
+          }
+        };
+        applyScale();
+        window.addEventListener('resize', applyScale);
+        removeScaleListener = () => window.removeEventListener('resize', applyScale);
       } catch (err) {
         if (!cancelled) setError(err.message);
       }
@@ -36,6 +53,7 @@ export default function DocxPreview({ checkId }) {
 
     return () => {
       cancelled = true;
+      removeScaleListener();
       if (container) container.innerHTML = '';
     };
   }, [checkId]);

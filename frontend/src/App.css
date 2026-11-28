@@ -299,8 +299,8 @@ body {
 }
 
 .docx-preview .docx-wrapper {
-  background: transparent;
-  padding: 0;
+  background: #e9edf2;
+  padding: 16px;
 }
 
 .docx-preview .docx-wrapper > section.docx {
