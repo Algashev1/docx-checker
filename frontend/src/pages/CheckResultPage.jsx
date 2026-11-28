@@ -3,6 +3,7 @@ import { useParams } from 'react-router-dom';
 import { api } from '../api';
 import PagedDocumentView from '../components/PagedDocumentView';
 import PdfDocumentView from '../components/PdfDocumentView';
+import DocxPreview from '../components/DocxPreview';
 
 const SEVERITY_LABEL = { error: 'Ошибка', warning: 'Предупреждение', info: 'Инфо' };
 
@@ -21,6 +22,7 @@ export default function CheckResultPage() {
   const [driveSaving, setDriveSaving] = useState(false);
   const [driveError, setDriveError] = useState('');
   const [driveLink, setDriveLink] = useState('');
+  const [docxPreviewOpen, setDocxPreviewOpen] = useState(false);
   const handlePdfUnavailable = useCallback(() => setPdfUnavailable(true), []);
 
   useEffect(() => {
@@ -205,6 +207,13 @@ export default function CheckResultPage() {
             {downloadingComments ? 'Формируем документ…' : 'Скачать DOCX с комментариями'}
           </button>
           {downloadError && <span className="download-error">{downloadError}</span>}
+          <button
+            type="button"
+            className="btn secondary"
+            onClick={() => setDocxPreviewOpen(true)}
+          >
+            Предпросмотр DOCX
+          </button>
           {driveStatus?.connected && (
             <button
               type="button"
@@ -224,6 +233,30 @@ export default function CheckResultPage() {
         </div>
       )}
       {actionError && <div className="download-error">{actionError}</div>}
+
+      {docxPreviewOpen && (
+        <div className="pdf-preview-modal" role="dialog" aria-modal="true">
+          <div className="pdf-preview-dialog">
+            <div className="pdf-preview-header">
+              <strong>Итоговый документ с комментариями</strong>
+              <button
+                type="button"
+                className="btn secondary"
+                onClick={() => setDocxPreviewOpen(false)}
+              >
+                Закрыть
+              </button>
+            </div>
+            <div className="docx-preview-frame">
+              <DocxPreview checkId={id} />
+            </div>
+            <p className="muted pdf-preview-hint">
+              Это рендер итогового DOCX с подсветкой. Комментарии и правки доступны
+              в скачанном файле Word.
+            </p>
+          </div>
+        </div>
+      )}
 
       <div className="result-columns">
         <div className="document-view">

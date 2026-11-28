@@ -108,6 +108,11 @@ def _convert_to_pdf(docx_path: str, out_dir: str):
     return pdf_path if os.path.exists(pdf_path) else None
 
 
+def convert_docx_to_pdf(docx_path: str, out_dir: str):
+    """Public wrapper used by the result-page PDF preview."""
+    return _convert_to_pdf(docx_path, out_dir)
+
+
 def _normalize(s: str) -> str:
     # Strip ALL whitespace (not just collapse it) -- see module docstring:
     # this is deliberately more aggressive than a plain " ".join(s.split())

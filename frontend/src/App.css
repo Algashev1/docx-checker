@@ -249,6 +249,71 @@ body {
   font-size: 0.9rem;
 }
 
+.pdf-preview-modal {
+  position: fixed;
+  inset: 0;
+  z-index: 1000;
+  background: rgba(15, 23, 42, 0.72);
+  display: flex;
+  align-items: center;
+  justify-content: center;
+  padding: 20px;
+}
+
+.pdf-preview-dialog {
+  width: min(1100px, 96vw);
+  height: min(92vh, 900px);
+  background: var(--color-surface);
+  border-radius: 10px;
+  display: flex;
+  flex-direction: column;
+  overflow: hidden;
+  box-shadow: 0 24px 70px rgba(0, 0, 0, 0.35);
+}
+
+.pdf-preview-header {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: 12px;
+  padding: 10px 14px;
+  border-bottom: 1px solid var(--color-border);
+}
+
+.pdf-preview-frame {
+  border: 0;
+  width: 100%;
+  flex: 1;
+  background: #525659;
+}
+
+.docx-preview-frame {
+  flex: 1;
+  overflow: auto;
+  background: #eef1f5;
+  padding: 16px;
+}
+
+.docx-preview {
+  min-height: 100%;
+}
+
+.docx-preview .docx-wrapper {
+  background: transparent;
+  padding: 0;
+}
+
+.docx-preview .docx-wrapper > section.docx {
+  margin: 0 auto 16px;
+  box-shadow: 0 4px 18px rgba(15, 23, 42, 0.16);
+}
+
+.pdf-preview-hint {
+  padding: 6px 14px;
+  margin: 0;
+  font-size: 0.78rem;
+}
+
 .result-columns {
   display: grid;
   grid-template-columns: 1.4fr 1fr;

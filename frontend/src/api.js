@@ -90,6 +90,25 @@ export const api = {
     }
     return res.blob();
   },
+  getCommentedPdf: async (id) => {
+    const token = getToken();
+    const headers = token ? { Authorization: `Bearer ${token}` } : {};
+    const res = await fetch(`/api/checks/${id}/commented-pdf`, { headers });
+    if (!res.ok) {
+      let detail = `Не удалось построить PDF (${res.status})`;
+      const text = await res.text();
+      if (text) {
+        try {
+          const data = JSON.parse(text);
+          if (data?.detail) detail = data.detail;
+        } catch {
+          detail = text;
+        }
+      }
+      throw new Error(detail);
+    }
+    return res.arrayBuffer();
+  },
 
   googleStatus: () => request('/google/status'),
   googleStart: () => request('/google/oauth/start'),
