@@ -35,7 +35,10 @@ export default function CheckResultPage() {
     setPdfUnavailable(false);
     api
       .getCheck(id)
-      .then(setData)
+      .then((result) => {
+        setData(result);
+        setViewMode(result.document_pagination_method === 'rendered' ? 'pdf' : 'commented');
+      })
       .catch((err) => setError(err.message));
   }, [id]);
 
@@ -231,6 +234,15 @@ export default function CheckResultPage() {
         <div className="document-view">
           {activeIssues.length > 0 && (
             <div className="view-switch">
+              {document_pagination_method === 'rendered' && !pdfUnavailable && (
+                <button
+                  type="button"
+                  className={viewMode === 'pdf' ? 'active' : ''}
+                  onClick={() => setViewMode('pdf')}
+                >
+                  PDF с подсветкой
+                </button>
+              )}
               <button
                 type="button"
                 className={viewMode === 'commented' ? 'active' : ''}
@@ -247,7 +259,19 @@ export default function CheckResultPage() {
               </button>
             </div>
           )}
-          {viewMode === 'commented' && activeIssues.length > 0 ? (
+          {viewMode === 'pdf' &&
+          document_pagination_method === 'rendered' &&
+          !pdfUnavailable ? (
+            <PdfDocumentView
+              documentId={check_run.document_id}
+              paragraphs={paragraphs}
+              issuesById={issuesById}
+              highlightedParagraphIndex={highlighted}
+              excludedPages={new Set(check_run.excluded_pages || [])}
+              onUnavailable={handlePdfUnavailable}
+              onParagraphClick={handleParagraphClick}
+            />
+          ) : viewMode === 'commented' && activeIssues.length > 0 ? (
             <DocxPreview checkId={id} />
           ) : document_pagination_method === 'rendered' && !pdfUnavailable ? (
             <PdfDocumentView
