@@ -26,6 +26,7 @@ export default function DocxPreview({ checkId }) {
           renderHeaders: true,
           renderFooters: true,
           renderFootnotes: true,
+          renderComments: true,
           useBase64URL: true,
         });
       } catch (err) {
