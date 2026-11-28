@@ -153,8 +153,12 @@ export default function GoogleDrivePage() {
               Задайте переменные окружения <code>GOOGLE_CLIENT_ID</code> и{' '}
               <code>GOOGLE_CLIENT_SECRET</code> для OAuth-клиента Google Cloud, затем
               перезапустите backend. Redirect URI должен совпадать с{' '}
-              <code>GOOGLE_REDIRECT_URI</code> (по умолчанию{' '}
-              <code>http://localhost:8000/api/google/oauth/callback</code>).
+              <code>GOOGLE_REDIRECT_URI</code> — сейчас это{' '}
+              <code>{status.redirect_uri}</code>.
+            </p>
+            <p className="muted">
+              Удобнее скопировать <code>.env.example</code> в <code>.env</code> в корне
+              проекта, заполнить Google-переменные и перезапустить backend.
             </p>
           </>
         )}

@@ -1,6 +1,12 @@
 import os
 
+from dotenv import load_dotenv
+
 BASE_DIR = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
+PROJECT_ROOT = os.path.dirname(BASE_DIR)
+# Support both the repository-root .env and backend/.env.
+load_dotenv(os.path.join(PROJECT_ROOT, ".env"))
+load_dotenv(os.path.join(BASE_DIR, ".env"))
 
 SECRET_KEY = os.environ.get("GOST_CHECKER_SECRET_KEY", "dev-secret-key-change-me-in-production-please")
 ALGORITHM = "HS256"
