@@ -5,6 +5,7 @@ import { api } from '../api';
 export default function DocxPreview({ checkId }) {
   const containerRef = useRef(null);
   const [error, setError] = useState('');
+  const [commentsFallback, setCommentsFallback] = useState(false);
 
   useEffect(() => {
     let cancelled = false;
@@ -13,22 +14,11 @@ export default function DocxPreview({ checkId }) {
     if (!container) return undefined;
     container.innerHTML = '';
     setError('');
+    setCommentsFallback(false);
 
     (async () => {
       try {
         const blob = await api.getCommentedDocx(checkId);
-        if (cancelled) return;
-        await renderAsync(blob, container, null, {
-          inWrapper: true,
-          breakPages: true,
-          ignoreWidth: false,
-          ignoreHeight: false,
-          renderHeaders: true,
-          renderFooters: true,
-          renderFootnotes: true,
-          renderComments: true,
-          useBase64URL: true,
-        });
         if (cancelled) return;
 
         const applyScale = () => {
@@ -43,6 +33,33 @@ export default function DocxPreview({ checkId }) {
             wrapper.style.zoom = '';
           }
         };
+
+        const renderWithComments = async (renderComments) => {
+          container.innerHTML = '';
+          await renderAsync(blob, container, null, {
+            inWrapper: true,
+            breakPages: true,
+            ignoreWidth: false,
+            ignoreHeight: false,
+            renderHeaders: true,
+            renderFooters: true,
+            renderFootnotes: true,
+            renderComments,
+            useBase64URL: true,
+          });
+        };
+
+        try {
+          await renderWithComments(true);
+        } catch {
+          // docx-preview 0.4.x can crash on some comment XML structures.
+          // The document itself is still useful; comments remain in the
+          // right-hand panel of the result page.
+          await renderWithComments(false);
+          setCommentsFallback(true);
+        }
+        if (cancelled) return;
+
         applyScale();
         window.addEventListener('resize', applyScale);
         removeScaleListener = () => window.removeEventListener('resize', applyScale);
@@ -61,6 +78,12 @@ export default function DocxPreview({ checkId }) {
   return (
     <div className="docx-preview">
       {error && <div className="error-banner">{error}</div>}
+      {commentsFallback && !error && (
+        <p className="muted docx-comments-fallback">
+          Комментарии Word не удалось отрисовать внутри страницы — они показаны
+          в списке справа.
+        </p>
+      )}
       <div ref={containerRef} />
     </div>
   );
