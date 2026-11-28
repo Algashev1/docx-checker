@@ -738,7 +738,7 @@ def _classify_list_item(entry, paragraph, stripped, numbering_map):
                 # "−" and private-use dash glyphs; all are visually a dash and
                 # are accepted. A real bullet "•" is still reported.
                 marker = "-" if lvl_text.strip() in {
-                    "-", "–", "—", "‒", "−", "﹣", "－", "\uf02d", "\uf0b7",
+                    "-", "–", "—", "‒", "−", "﹣", "－", "\uf02d", "\uf0b7", "\u00ad",
                 } else "•"
                 return ("unnumbered", marker, stripped)
             return None  # lowerLetter/upperRoman/... -- not covered here
