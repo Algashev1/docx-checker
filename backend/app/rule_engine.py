@@ -1267,7 +1267,11 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             if section.orientation == WD_ORIENT.LANDSCAPE:
                 continue
             for attr, expected, label in checks:
-                actual = getattr(section, attr, None)
+                try:
+                    actual = getattr(section, attr, None)
+                except (ValueError, TypeError):
+                    # Google Docs export sometimes writes fractional twips.
+                    continue
                 if actual is None:
                     continue
                 if abs(actual - expected) > CM_TOLERANCE:
