@@ -2463,7 +2463,13 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 first_alpha = next((ch for ch in text if ch.isalpha()), None)
                 if first_alpha is None:
                     continue
-                if first_alpha.islower() or text.endswith("."):
+                first_token = text.split()[0] if text.split() else ""
+                camel_brand = bool(
+                    first_token
+                    and first_token[0].islower()
+                    and any(ch.isupper() for ch in first_token[1:])
+                )
+                if (first_alpha.islower() and not camel_brand) or text.endswith("."):
                     bad_columns.append(column)
             if bad_columns:
                 columns = ", ".join(str(column) for column in bad_columns)
