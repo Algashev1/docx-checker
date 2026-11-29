@@ -75,6 +75,19 @@ def _without_list_name_period(text):
         return text[match.end():]
     return text
 
+
+def _without_initials_and_parentheses(text):
+    """Ignore abbreviations/initials and parenthetical text in sentence counts."""
+    text = re.sub(r"\([^)]*\)", " ", text or "")
+    text = re.sub(r"\b[А-ЯЁA-Z]\.(?=\s*[А-ЯЁA-Z])", "", text)
+    text = re.sub(
+        r"\b(?:т|д|др|пр|им|г|гг|рис|табл|с|стр|п|пп|см)\.",
+        "",
+        text,
+        flags=re.IGNORECASE,
+    )
+    return text
+
 # Figure caption (STO 6.1.5-6.1.10): "Рисунок 1", "Рисунок 1.12" (numbered
 # within a section), "Рисунок А.3" (numbered within appendix A), optionally
 # followed by a dash and a name: "Рисунок 1 – Название". The whole paragraph
@@ -1636,6 +1649,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 if not multi:
                     core = body_stripped[:-1] if body_stripped and body_stripped[-1] in ".;!?" else body_stripped
                     core = _without_list_name_period(core)
+                    core = _without_initials_and_parentheses(core)
                     if MID_SENTENCE_BOUNDARY_RE.search(core):
                         reasons.append("пункт списка должен состоять строго из одного предложения")
 
@@ -2376,6 +2390,10 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                         and original_rows
                         and continuation_rows[0] == original_rows[0]
                     )
+                if not repeated:
+                    continuation_rows = _row_texts(continuation_table)
+                    if continuation_rows and _row_is_numeric(continuation_rows[0]):
+                        repeated = True
                 if not repeated:
                     continuation_rows = _row_texts(continuation_table)
                     for previous_bi in range(bi - 1, -1, -1):
