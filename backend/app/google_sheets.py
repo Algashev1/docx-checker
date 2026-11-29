@@ -54,3 +54,18 @@ def update_values(token, spreadsheet, cell_range, values):
         f"{urllib.parse.quote(cell_range, safe='!:$')}?valueInputOption=USER_ENTERED"
     )
     return _request(url, token, method="PUT", data={"values": values})
+
+
+def batch_update_values(token, spreadsheet, data):
+    """Write several A1 ranges in one request.
+
+    ``data`` is a list of ``{"range": "E5", "values": [["..."]]}`` items.
+    """
+    sid = spreadsheet_id(spreadsheet)
+    url = f"https://sheets.googleapis.com/v4/spreadsheets/{sid}/values:batchUpdate"
+    return _request(
+        url,
+        token,
+        method="POST",
+        data={"valueInputOption": "USER_ENTERED", "data": data},
+    )
