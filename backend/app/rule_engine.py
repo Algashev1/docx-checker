@@ -148,6 +148,23 @@ SOURCE_ENTRY_RE = re.compile(r"^(?P<num>\d+)(?P<sep>[.)])?\s+(?P<text>\S.*)$")
 SOURCE_REF_RE = re.compile(r"\[(?P<num>\d+)(?:\s*,\s*с\.\s*\d+)?\]")
 SOURCE_YEAR_RE = re.compile(r"\b(?:19|20)\d{2}\b")
 
+
+def _source_reference_numbers(text):
+    """Extract source numbers from [3], [10, с. 96], [17–23], [20, 23, 30]."""
+    for bracket in re.finditer(r"\[([^\]]+)\]", text or ""):
+        body = bracket.group(1)
+        for token in re.split(r",", body):
+            token = token.strip()
+            token = re.sub(r"^с\.\s*", "", token, flags=re.IGNORECASE).strip()
+            if re.fullmatch(r"\d+", token):
+                yield int(token)
+                continue
+            range_match = re.fullmatch(r"(\d+)\s*[-–—]\s*(\d+)", token)
+            if range_match:
+                first, last = int(range_match.group(1)), int(range_match.group(2))
+                if first <= last and last - first <= 100:
+                    yield from range(first, last + 1)
+
 APPENDIX_HEADING_RE = re.compile(r"^ПРИЛОЖЕНИЕ\s+(?P<letter>[А-ЯЁA-Z])$")
 APPENDIX_LETTERS = "АБВГДЕЖИКЛМНПРСТУФХЦШЩЭЮЯ"
 APPENDIX_FORBIDDEN = set("ЁЗЙОЧЪЫЬ")
@@ -2867,8 +2884,8 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     text = " ".join(
                         cell.text for row in obj.rows for cell in row.cells
                     )
-                for match in SOURCE_REF_RE.finditer(text):
-                    references.append((idx, int(match.group("num"))))
+                for number in _source_reference_numbers(text):
+                    references.append((idx, number))
 
             referenced = {number for _, number in references}
             if entries and not references:
@@ -3031,7 +3048,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 for j in range(start + 1, end)
                 if parsed[j]["text"].strip()
             ]
-            previous_rank = None
+            previous_rank = {"cyr": None, "lat": None}
             for entry, text in entries:
                 m = DEFINITION_ENTRY_RE.match(text)
                 if not m:
@@ -3045,11 +3062,12 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     continue
                 term = m.group("term").strip()
                 first = term[0]
+                group = "cyr" if first in CYRILLIC_ORDER else "lat"
                 rank = (
                     CYRILLIC_ORDER.index(first)
-                    if first in CYRILLIC_ORDER else 1000 + ord(first)
+                    if group == "cyr" else ord(first.lower())
                 )
-                if previous_rank is not None and rank < previous_rank:
+                if previous_rank[group] is not None and rank < previous_rank[group]:
                     issues.append(Issue(
                         "definitions_format", "warning",
                         f"Запись «{_excerpt(text, 60)}»: сокращения располагаются "
@@ -3057,7 +3075,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                         paragraph_index=entry["index"], page_number=entry["page_number"],
                         excerpt=_excerpt(text),
                     ))
-                previous_rank = rank
+                previous_rank[group] = rank
 
     # 25. toc_field -- the contents must be a Word TOC field so it can be
     # updated ("Обновить поле") instead of a hand-typed list.
