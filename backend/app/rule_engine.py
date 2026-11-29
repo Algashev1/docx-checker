@@ -1829,11 +1829,16 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
     if enabled("dash_usage"):
         for entry, paragraph in _body_paragraphs(parsed, paragraphs, body_skip):
             text = paragraph.text
-            without_roman_ranges = ROMAN_RANGE_RE.sub("", text)
-            if EN_DASH_IN_WORD_RE.search(without_roman_ranges):
+            without_roman_ranges = ROMAN_RANGE_RE.sub(
+                lambda match: " " * len(match.group()), text
+            )
+            match = EN_DASH_IN_WORD_RE.search(without_roman_ranges)
+            if match:
+                fragment = text[max(0, match.start() - 18):match.end() + 18]
                 issues.append(Issue(
                     "dash_usage", "warning",
-                    "Внутри слова используется дефис «-», а не короткое тире «–».",
+                    "Внутри слова используется короткое тире «–», а не дефис "
+                    f"«-» (фрагмент «{_excerpt(fragment, 50)}»).",
                     paragraph_index=entry["index"], page_number=entry["page_number"],
                     excerpt=_excerpt(text),
                 ))
