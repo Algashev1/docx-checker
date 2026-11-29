@@ -296,6 +296,15 @@ def _resolve_run_font_name(run, paragraph, document):
             style = getattr(style, "base_style", None)
     except Exception:
         pass
+    # Google Docs often leaves highlighted/comment fragments without an
+    # explicit rFonts value. Resolve them from the paragraph's other runs
+    # instead of falling back to the (often Calibri) document default.
+    try:
+        names = [r.font.name for r in paragraph.runs if r.text.strip() and r.font.name]
+        if names:
+            return max(set(names), key=names.count)
+    except Exception:
+        pass
     try:
         normal = document.styles["Normal"]
         if normal.font.name:
