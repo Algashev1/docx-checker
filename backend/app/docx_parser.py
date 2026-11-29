@@ -41,8 +41,8 @@ def _style_name(paragraph):
 def is_heading_style(style_name: str) -> bool:
     if not style_name:
         return False
-    s = style_name.strip().lower()
-    return s.startswith("heading") or s.startswith("заголовок")
+    s = style_name.strip().lower().lstrip("+").strip()
+    return s.startswith("heading") or s.startswith("заголовок") or "заголовок" in s
 
 
 def build_section_start_paragraph_ids(document):
