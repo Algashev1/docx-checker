@@ -2068,6 +2068,10 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 )
                 run_len = i - run_start
                 first_entry = parsed[run_start]
+                if run_len >= 3:
+                    # Long runs of empty paragraphs are usually a Google Docs
+                    # import/layout artifact rather than stray blank lines.
+                    continue
 
                 if next_idx is not None and _is_new_page_worthy_heading(next_text):
                     # Blank lines before a section/structural heading are only
