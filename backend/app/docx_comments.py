@@ -114,10 +114,12 @@ def build_commented_docx(
 
     by_paragraph = {}
     skipped = 0
+    unattached = []
     for issue in issues:
         index = getattr(issue, "paragraph_index", -1)
         if index is None or index < 0:
             skipped += 1
+            unattached.append(issue)
             continue
         by_paragraph.setdefault(index, []).append(issue)
 
@@ -125,11 +127,13 @@ def build_commented_docx(
     for index in sorted(by_paragraph):
         if index >= len(document.paragraphs):
             skipped += len(by_paragraph[index])
+            unattached.extend(by_paragraph[index])
             continue
         paragraph = document.paragraphs[index]
         runs = _comment_runs(paragraph)
         if runs is None:
             skipped += len(by_paragraph[index])
+            unattached.extend(by_paragraph[index])
             continue
 
         group = by_paragraph[index]
@@ -177,6 +181,36 @@ def build_commented_docx(
             body = target.add_run(issue.message)
             body.font.size = Pt(9)
         comments_added += 1
+
+    if unattached:
+        # Document-level findings (margins, blank paragraphs, whole-table
+        # issues) have no text run to anchor to. Still show them in Word on
+        # the first text paragraph, otherwise the report looks as if it has no
+        # remarks while the table/summary lists several.
+        target_paragraph = next(
+            (p for p in document.paragraphs if _comment_runs(p) is not None),
+            None,
+        )
+        if target_paragraph is not None:
+            targets = _comment_runs(target_paragraph)
+            comment = document.add_comment(
+                targets,
+                text="",
+                author=author,
+                initials=initials,
+            )
+            first = True
+            for issue in unattached:
+                target = comment.paragraphs[0] if first else comment.add_paragraph()
+                first = False
+                label = rule_names.get(issue.rule_code, issue.rule_code)
+                prefix = target.add_run(f"{label} ({issue.rule_code}): ")
+                prefix.bold = True
+                prefix.font.size = Pt(9)
+                body = target.add_run(issue.message)
+                body.font.size = Pt(9)
+            comments_added += 1
+            skipped = 0
 
     document.core_properties.comments = (
         f"Автоматическая проверка оформления от {datetime.date.today():%d.%m.%Y}; "

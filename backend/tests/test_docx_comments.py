@@ -46,15 +46,16 @@ class CommentBuilderTests(unittest.TestCase):
             self.output,
             rule_names={"list_item_format": "Оформление пунктов списка"},
         )
-        self.assertEqual(2, result["comments"])
-        self.assertEqual(2, result["skipped"])
+        self.assertEqual(3, result["comments"])
+        self.assertEqual(0, result["skipped"])
 
         document = docx.Document(self.output)
         comments = list(document.comments)
-        self.assertEqual(2, len(comments))
+        self.assertEqual(3, len(comments))
         self.assertIn("Оформление пунктов списка (list_item_format)", comments[0].text)
         self.assertIn("Кегль 12 вместо 14.", comments[0].text)
         self.assertIn("Рисунок не по центру.", comments[1].text)
+        self.assertIn("Поля страницы неверны.", comments[2].text)
         self.assertEqual("Проверка оформления", comments[0].author)
 
     def test_source_document_is_not_modified(self):
@@ -67,9 +68,9 @@ class CommentBuilderTests(unittest.TestCase):
         with zipfile.ZipFile(self.output) as archive:
             self.assertIn("word/comments.xml", archive.namelist())
             xml = archive.read("word/document.xml").decode("utf-8")
-        self.assertEqual(2, xml.count("commentRangeStart"))
-        self.assertEqual(2, xml.count("commentRangeEnd"))
-        self.assertEqual(2, xml.count("commentReference"))
+        self.assertEqual(3, xml.count("commentRangeStart"))
+        self.assertEqual(3, xml.count("commentRangeEnd"))
+        self.assertEqual(3, xml.count("commentReference"))
 
     def test_font_size_comment_highlights_only_wrong_run(self):
         source = Path(self.source)
@@ -124,14 +125,16 @@ class CommentBuilderTests(unittest.TestCase):
         self.assertIsNone(runs[0].font.highlight_color)
         self.assertEqual(WD_COLOR_INDEX.RED, runs[1].font.highlight_color)
 
-    def test_document_without_text_runs_is_skipped(self):
+    def test_blank_paragraph_issue_is_attached_to_first_text_paragraph(self):
         result = build_commented_docx(
             self.source,
             [Issue("empty_space", "warning", "Пустая строка.", 2, 1, "")],
             self.output,
         )
-        self.assertEqual(0, result["comments"])
-        self.assertEqual(1, result["skipped"])
+        self.assertEqual(1, result["comments"])
+        self.assertEqual(0, result["skipped"])
+        checked = docx.Document(self.output)
+        self.assertIn("Пустая строка.", list(checked.comments)[0].text)
 
 
 if __name__ == "__main__":
