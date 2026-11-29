@@ -531,7 +531,7 @@ def _image_has_following_caption(parsed, paragraphs, image_index):
     first = True
     while j < n:
         para = paragraphs[parsed[j]["index"]]
-        stripped = para.text.strip()
+        stripped = parsed[j]["text"].strip()
         if _parse_figure_caption(stripped) is not None:
             return True
         if not first:
@@ -1701,7 +1701,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             if idx in skip:
                 continue
             paragraph = paragraphs[idx]
-            stripped = paragraph.text.strip()
+            stripped = entry["text"].strip()
             parsed_caption = _parse_figure_caption(stripped)
             if parsed_caption is None:
                 continue

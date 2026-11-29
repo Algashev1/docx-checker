@@ -73,6 +73,15 @@ def build_section_start_paragraph_ids(document):
     return new_section_start_paths
 
 
+def _paragraph_text(paragraph):
+    """Plain text including Word field results (SEQ, TOC, ref, ...).
+
+    python-docx's Paragraph.text skips w:fldSimple results, so captions like
+    "Рисунок {SEQ Рисунок} – Название" look like "Рисунок  – Название".
+    """
+    return "".join(node.text or "" for node in paragraph._p.iter(qn("w:t")))
+
+
 def parse_paragraphs(document):
     """
     Returns a list of dicts:
@@ -92,7 +101,7 @@ def parse_paragraphs(document):
             page += 1
 
         style_name = _style_name(paragraph)
-        text = paragraph.text
+        text = _paragraph_text(paragraph)
 
         entry = {
             "index": idx,
