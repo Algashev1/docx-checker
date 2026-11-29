@@ -46,10 +46,10 @@ APPENDIX_TITLE_RE = re.compile(r"^ПРИЛОЖЕНИЕ\s+[А-ЯЁ]$")
 NUMBERED_STRUCTURAL_RE = re.compile(r"^(?:\d+(?:\.\d+)*[.)]?\s+)(?P<title>.+)$")
 
 # Any numbered heading, any depth: "1 ...", "1.2 ...", "1.2.3 ..."
-SECTION_HEADING_RE = re.compile(r"^(\d+(\.\d+)*)\s+\S")
+SECTION_HEADING_RE = re.compile(r"^(\d+(\.\d+)*)\s+(?![-–—])\S")
 # A top-level "раздел" only (no dot in the number) -- per 3.4, only these
 # must start on a new page; подразделы/пункты may continue on the same page.
-TOP_LEVEL_SECTION_RE = re.compile(r"^(\d+)\s+\S")
+TOP_LEVEL_SECTION_RE = re.compile(r"^(\d+)\s+(?![-–—])\S")
 
 # List item detection (STO 4.1.10): numbered items use "N)"/"N.", unnumbered
 # items use some leading dash/bullet character. Both forms are matched
@@ -2394,6 +2394,12 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
         for entry, paragraph in formulas:
             idx = entry["index"]
             text = paragraph.text.strip()
+            # An OMML equation has no plain text in paragraph.text; alignment
+            # and spacing checks based on text/paragraph formatting are not
+            # reliable for it and produce empty "Формула «»" findings. The
+            # formula itself is still visible in Word, so skip this case.
+            if not text and paragraph._p.findall(f".//{qn('m:oMath')}"):
+                continue
             reasons = []
             number = _formula_number(text)
             alignment = effective_alignment(paragraph)
