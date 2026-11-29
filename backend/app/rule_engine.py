@@ -2982,26 +2982,10 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                         excerpt=_excerpt(text),
                     ))
 
-                if auto_numbered:
-                    # The numbering/hanging indent comes from Word, not from
-                    # the paragraph's firstLine setting.
-                    continue
-                indent = effective_first_line_indent(paragraphs[entry["index"]])
-                if indent is None:
-                    issues.append(Issue(
-                        "source_format", "warning",
-                        f"Источник «{_excerpt(text, 60)}»: нужен абзацный отступ 1.25 см.",
-                        paragraph_index=entry["index"], page_number=entry["page_number"],
-                        excerpt=_excerpt(text),
-                    ))
-                elif abs(indent - EXPECTED_INDENT) > INDENT_TOLERANCE:
-                    issues.append(Issue(
-                        "source_format", "warning",
-                        f"Источник «{_excerpt(text, 60)}»: абзацный отступ должен быть "
-                        f"1.25 см, обнаружено {round(indent / Cm(1), 2)} см.",
-                        paragraph_index=entry["index"], page_number=entry["page_number"],
-                        excerpt=_excerpt(text),
-                    ))
+                # Bibliography entries are usually hung from the left margin;
+                # a red-line indent is not required by the template. Their
+                # numbering and hanging indent must not be reported as a
+                # missing first-line indent.
 
             references = []
             paragraph_paths = _paragraph_path_map(paragraphs)
