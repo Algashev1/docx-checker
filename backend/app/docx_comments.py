@@ -106,6 +106,23 @@ def _remove_existing_comments(document):
                 parent.remove(element)
 
 
+def _clear_annotation_formatting(document):
+    """Remove red highlight / wavy underline left by an older review."""
+    body = document.element.body
+    for run in list(body.iter(qn("w:r"))):
+        rpr = run.find(qn("w:rPr"))
+        if rpr is None:
+            continue
+        for tag in ("w:highlight",):
+            for element in list(rpr.findall(qn(tag))):
+                rpr.remove(element)
+        for underline in list(rpr.findall(qn("w:u"))):
+            value = underline.get(qn("w:val"))
+            color = underline.get(qn("w:color"))
+            if value in {"wave", "dotted", "dash", "single"} or color:
+                rpr.remove(underline)
+
+
 def build_commented_docx(
     source_path,
     issues,
@@ -131,6 +148,7 @@ def build_commented_docx(
     """
     document = docx.Document(source_path)
     _remove_existing_comments(document)
+    _clear_annotation_formatting(document)
     rule_names = rule_names or {}
 
     by_paragraph = {}
