@@ -559,6 +559,11 @@ def _starts_new_page(parsed, i):
         return True
     if entry.get("starts_new_page"):
         return True
+    # A structural heading immediately after the contents starts a new page,
+    # even when the TOC field swallowed the explicit page-break marker.
+    previous_key = _structural_key(parsed[i - 1].get("text", "").strip().upper())
+    if previous_key in ("СОДЕРЖАНИЕ", "ОГЛАВЛЕНИЕ"):
+        return True
     return parsed[i - 1]["page_number"] != entry["page_number"]
 
 
@@ -2353,12 +2358,25 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 original_block = table_by_label.get(m.group("num"))
                 repeated = _has_repeat_header(continuation_table)
                 if not repeated and original_block is not None:
-                    repeated = (
-                        _row_texts(continuation_table)
-                        == _row_texts(blocks[original_block][1])
+                    continuation_rows = _row_texts(continuation_table)
+                    original_rows = _row_texts(blocks[original_block][1])
+                    repeated = bool(
+                        continuation_rows
+                        and original_rows
+                        and continuation_rows[0] == original_rows[0]
                     )
                 if not repeated:
-                    repeated = _row_is_numeric(_row_texts(continuation_table))
+                    continuation_rows = _row_texts(continuation_table)
+                    for previous_bi in range(bi - 1, -1, -1):
+                        if blocks[previous_bi][0] == "tbl":
+                            previous_rows = _row_texts(blocks[previous_bi][1])
+                            if (
+                                continuation_rows
+                                and previous_rows
+                                and continuation_rows[0] == previous_rows[0]
+                            ):
+                                repeated = True
+                            break
                 if not repeated:
                     reasons.append(
                         "в продолжении таблицы головка не повторена и графы не пронумерованы"

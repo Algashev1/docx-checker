@@ -103,7 +103,7 @@ def parse_paragraphs(document):
             "alignment": int(paragraph.alignment) if paragraph.alignment is not None else None,
             "has_page_break_before": has_break,
             "page_break_before": page_break_before,
-            "starts_new_page": bool(starts_new_section or page_break_before),
+            "starts_new_page": bool(starts_new_section or page_break_before or has_break),
         }
         result.append(entry)
 
