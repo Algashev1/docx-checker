@@ -63,6 +63,17 @@ UNNUMBERED_ITEM_RE = re.compile(r"^([-–—•*])\s*(\S.*)$")
 # and a capital letter or digit. Used to flag items that read as more than
 # one sentence.
 MID_SENTENCE_BOUNDARY_RE = re.compile(r"[.!?]\s+[А-ЯA-ZЁ0-9]")
+LIST_NAME_PERIOD_RE = re.compile(
+    r"^([A-Za-z][A-Za-z0-9 .+_-]{0,40})\.\s+(?=[А-ЯЁA-Z])"
+)
+
+
+def _without_list_name_period(text):
+    """Drop the period after a Latin product name in "draw.io. Описание…"."""
+    match = LIST_NAME_PERIOD_RE.match(text or "")
+    if match and not re.search(r"[а-яё]", match.group(1)):
+        return text[match.end():]
+    return text
 
 # Figure caption (STO 6.1.5-6.1.10): "Рисунок 1", "Рисунок 1.12" (numbered
 # within a section), "Рисунок А.3" (numbered within appendix A), optionally
@@ -698,6 +709,9 @@ def _numbering_level_text(paragraph, document):
 
 def _is_multilevel_heading_numbering(paragraph, document):
     """A heading numbered "1.1" is not a list item for the list rule."""
+    pPr = paragraph._p.pPr
+    if pPr is not None and pPr.find(qn("w:outlineLvl")) is not None:
+        return True
     lvl_text = _numbering_level_text(paragraph, document)
     return bool(lvl_text and lvl_text.count("%") >= 2)
 
@@ -1605,6 +1619,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
 
                 if not multi:
                     core = body_stripped[:-1] if body_stripped and body_stripped[-1] in ".;!?" else body_stripped
+                    core = _without_list_name_period(core)
                     if MID_SENTENCE_BOUNDARY_RE.search(core):
                         reasons.append("пункт списка должен состоять строго из одного предложения")
 
