@@ -1599,6 +1599,12 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 i += 1
 
             bodies = [body.rstrip() for _, _, (_, _, body) in run]
+            # A lone paragraph that looks like a list item is often a numbered
+            # heading or a continuation that the classifier could not join to
+            # its neighbours. Don't report the whole list as non-uniform in
+            # that case.
+            if len(run) == 1:
+                continue
             single_ok = (
                 all(b.endswith(";") for b in bodies[:-1])
                 and bodies[-1].endswith(".")
