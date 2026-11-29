@@ -2003,6 +2003,8 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     or _parse_figure_caption(next_text) is not None
                     or (prev_pos >= 0 and _paragraph_has_visual_content(paragraphs[parsed[prev_pos]["index"]]))
                     or (next_pos < n and _paragraph_has_visual_content(paragraphs[parsed[next_pos]["index"]]))
+                    or (prev_pos >= 0 and _is_formula_paragraph(paragraphs[parsed[prev_pos]["index"]]))
+                    or (next_pos < n and _is_formula_paragraph(paragraphs[parsed[next_pos]["index"]]))
                 ):
                     # Blank paragraphs around tables/figures are layout
                     # separators introduced by Word, not empty text lines.
