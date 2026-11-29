@@ -612,7 +612,18 @@ def _build_skip_indices(parsed):
         i for i, e in enumerate(parsed)
         if _looks_like_structural_title((e.get("text") or "").strip().upper())
     ]
-    if structural:
+    referat = next(
+        (
+            i for i, e in enumerate(parsed)
+            if _structural_key((e.get("text") or "").strip().upper()) == "РЕФЕРАТ"
+        ),
+        None,
+    )
+    if referat is not None:
+        # The title page and the assignment are not checked; the report starts
+        # with the referat.
+        skip.update(range(referat))
+    elif structural:
         skip.update(range(structural[0]))
 
     for heading in (
