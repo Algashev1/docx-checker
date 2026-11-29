@@ -80,6 +80,15 @@ def effective_first_line_indent(paragraph):
             return Emu(int(float(raw) * 635))
     except (TypeError, ValueError, AttributeError):
         pass
+    try:
+        for style in iter_style_chain(paragraph.style):
+            style_pPr = style.element.pPr
+            style_ind = style_pPr.find(qn("w:ind")) if style_pPr is not None else None
+            raw = style_ind.get(qn("w:firstLine")) if style_ind is not None else None
+            if raw:
+                return Emu(int(float(raw) * 635))
+    except (TypeError, ValueError, AttributeError):
+        pass
     return _style_paragraph_format(paragraph, "first_line_indent")
 
 
