@@ -951,6 +951,8 @@ def _cell_is_empty(cell):
     for paragraph in cell.paragraphs:
         if _paragraph_has_visual_content(paragraph):
             return False
+        if paragraph._p.find(".//" + qn("m:oMath")) is not None:
+            return False
     return True
 
 
