@@ -9,6 +9,9 @@ unformatted, so these helpers walk the style chain:
     paragraph direct value -> paragraph style -> base styles -> None
 """
 
+from docx.oxml.ns import qn
+from docx.shared import Emu
+
 
 def iter_style_chain(style):
     """Yield `style` and its base styles, guarding against cycles."""
@@ -67,6 +70,16 @@ def effective_first_line_indent(paragraph):
     direct = _direct_paragraph_format(paragraph, "first_line_indent")
     if direct is not None:
         return direct
+    # Google Docs writes fractional twips (e.g. firstLine="708.6"), which
+    # python-docx cannot parse. Read the raw value and convert it ourselves.
+    try:
+        pPr = paragraph._p.pPr
+        ind = pPr.find(qn("w:ind")) if pPr is not None else None
+        raw = ind.get(qn("w:firstLine")) if ind is not None else None
+        if raw:
+            return Emu(int(float(raw) * 635))
+    except (TypeError, ValueError, AttributeError):
+        pass
     return _style_paragraph_format(paragraph, "first_line_indent")
 
 
