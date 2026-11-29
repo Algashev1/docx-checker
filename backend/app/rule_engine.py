@@ -227,6 +227,14 @@ def _resolve_run_font_name(run, paragraph, document):
     if run.font.name:
         return run.font.name
     try:
+        style = run.style
+        while style is not None:
+            if style.font.name:
+                return style.font.name
+            style = getattr(style, "base_style", None)
+    except Exception:
+        pass
+    try:
         style = paragraph.style
         while style is not None:
             if style.font.name:
@@ -246,6 +254,14 @@ def _resolve_run_font_name(run, paragraph, document):
 def _resolve_run_font_size(run, paragraph, document):
     if run.font.size:
         return run.font.size
+    try:
+        style = run.style
+        while style is not None:
+            if style.font.size:
+                return style.font.size
+            style = getattr(style, "base_style", None)
+    except Exception:
+        pass
     try:
         style = paragraph.style
         while style is not None:
