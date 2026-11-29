@@ -9,6 +9,7 @@ import datetime
 import re
 
 from docx.shared import Cm, Emu, Pt
+from docx.enum.section import WD_ORIENT
 from docx.enum.text import WD_ALIGN_PARAGRAPH, WD_LINE_SPACING
 from docx.oxml.ns import qn
 from docx.table import Table
@@ -1261,6 +1262,10 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             ("bottom_margin", Cm(2), "Нижнее"),
         ]
         for section_idx, section in enumerate(document.sections):
+            # Landscape sections are used for wide tables/figures; their
+            # margins follow the template and are not the portrait page layout.
+            if section.orientation == WD_ORIENT.LANDSCAPE:
+                continue
             for attr, expected, label in checks:
                 actual = getattr(section, attr, None)
                 if actual is None:
@@ -1369,7 +1374,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
     if enabled("alignment_justify"):
         for entry, paragraph in _body_paragraphs(parsed, paragraphs, body_skip):
             idx = entry["index"]
-            text = paragraph.text
+            text = entry["text"]
             if effective_alignment(paragraph) == WD_ALIGN_PARAGRAPH.CENTER:
                 continue
             if _is_table_caption_text(text):
@@ -1390,7 +1395,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
     if enabled("line_spacing"):
         for entry, paragraph in _body_paragraphs(parsed, paragraphs, body_skip):
             idx = entry["index"]
-            text = paragraph.text
+            text = entry["text"]
             if effective_alignment(paragraph) == WD_ALIGN_PARAGRAPH.CENTER:
                 continue
             if _is_table_caption_text(text):
@@ -1423,7 +1428,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
     if enabled("paragraph_indent"):
         for entry, paragraph in _body_paragraphs(parsed, paragraphs, body_skip):
             idx = entry["index"]
-            text = paragraph.text
+            text = entry["text"]
             stripped = text.strip()
             if effective_alignment(paragraph) == WD_ALIGN_PARAGRAPH.CENTER:
                 continue
@@ -1762,17 +1767,10 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             # when the caption actually spans more than one rendered line --
             # for a single-line caption, its line-spacing setting has no
             # visible effect either way, so don't flag it.
-            is_multiline = _estimate_caption_is_multiline(paragraph, stripped, document)
-            if is_multiline:
-                spacing, rule = _resolve_line_spacing(paragraph, document)
-                is_single = rule == WD_LINE_SPACING.SINGLE or (
-                    spacing is not None and _safe_float_close(spacing, 1.0)
-                )
-                if not is_single and (spacing is not None or rule is not None):
-                    reasons.append(
-                        "подпись занимает несколько строк — межстрочный интервал должен быть "
-                        "одинарным, а не полуторным"
-                    )
+            # Line wrapping of a caption cannot be detected reliably without a
+            # layout engine (python-docx has none). Do not flag spacing here;
+            # the caption's actual line-spacing is checked by the general
+            # paragraph line-spacing rule where it can be resolved.
 
             if reasons:
                 issues.append(Issue(
@@ -1955,6 +1953,35 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 while i < n and _is_blank_for_empty_space(paragraphs[parsed[i]["index"]]):
                     i += 1
                 if run_start < front_matter_end or parsed[run_start]["index"] in skip:
+                    continue
+
+                first_paragraph = paragraphs[parsed[run_start]["index"]]
+                if (
+                    first_paragraph._p.find(".//" + qn("w:br")) is not None
+                    or first_paragraph._p.find(".//" + qn("w:sectPr")) is not None
+                ):
+                    # An empty paragraph carrying a page/section break is a
+                    # layout marker, not a stray blank line.
+                    continue
+
+                prev_pos = run_start - 1
+                while prev_pos >= 0 and _is_blank_for_empty_space(paragraphs[parsed[prev_pos]["index"]]):
+                    prev_pos -= 1
+                next_pos = i
+                while next_pos < n and _is_blank_for_empty_space(paragraphs[parsed[next_pos]["index"]]):
+                    next_pos += 1
+                prev_text = parsed[prev_pos]["text"].strip() if prev_pos >= 0 else ""
+                next_text = parsed[next_pos]["text"].strip() if next_pos < n else ""
+                if (
+                    _is_table_caption_text(prev_text)
+                    or _is_table_caption_text(next_text)
+                    or _parse_figure_caption(prev_text) is not None
+                    or _parse_figure_caption(next_text) is not None
+                    or (prev_pos >= 0 and _paragraph_has_visual_content(paragraphs[parsed[prev_pos]["index"]]))
+                    or (next_pos < n and _paragraph_has_visual_content(paragraphs[parsed[next_pos]["index"]]))
+                ):
+                    # Blank paragraphs around tables/figures are layout
+                    # separators introduced by Word, not empty text lines.
                     continue
 
                 next_idx = _next_nonblank_index(i)
@@ -2238,7 +2265,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             pid = block_para[bi]
             if pid is None or pid in skip:
                 continue
-            stripped = obj.text.strip()
+            stripped = parsed[pid]["text"].strip()
             cap = _parse_table_caption(stripped)
             if cap is None:
                 continue
