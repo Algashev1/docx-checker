@@ -9,8 +9,19 @@ unformatted, so these helpers walk the style chain:
     paragraph direct value -> paragraph style -> base styles -> None
 """
 
+from docx.enum.text import WD_ALIGN_PARAGRAPH
 from docx.oxml.ns import qn
 from docx.shared import Emu
+
+
+def _doc_default_pPr(paragraph):
+    """Paragraph defaults from styles.xml (Google Docs puts real formatting here)."""
+    try:
+        defaults = paragraph.part.document.styles.element.find(qn("w:docDefaults"))
+        ppr_default = defaults.find(qn("w:pPrDefault")) if defaults is not None else None
+        return ppr_default.find(qn("w:pPr")) if ppr_default is not None else None
+    except Exception:
+        return None
 
 
 def iter_style_chain(style):
@@ -62,7 +73,18 @@ def effective_alignment(paragraph):
     direct = _direct_paragraph_format(paragraph, "alignment")
     if direct is not None:
         return direct
-    return _style_paragraph_format(paragraph, "alignment")
+    styled = _style_paragraph_format(paragraph, "alignment")
+    if styled is not None:
+        return styled
+    ppr = _doc_default_pPr(paragraph)
+    jc = ppr.find(qn("w:jc")) if ppr is not None else None
+    value = jc.get(qn("w:val")) if jc is not None else None
+    return {
+        "both": WD_ALIGN_PARAGRAPH.JUSTIFY,
+        "center": WD_ALIGN_PARAGRAPH.CENTER,
+        "right": WD_ALIGN_PARAGRAPH.RIGHT,
+        "left": WD_ALIGN_PARAGRAPH.LEFT,
+    }.get(value)
 
 
 def effective_first_line_indent(paragraph):
@@ -89,7 +111,18 @@ def effective_first_line_indent(paragraph):
                 return Emu(int(float(raw) * 635))
     except (TypeError, ValueError, AttributeError):
         pass
-    return _style_paragraph_format(paragraph, "first_line_indent")
+    styled = _style_paragraph_format(paragraph, "first_line_indent")
+    if styled is not None:
+        return styled
+    ppr = _doc_default_pPr(paragraph)
+    ind = ppr.find(qn("w:ind")) if ppr is not None else None
+    raw = ind.get(qn("w:firstLine")) if ind is not None else None
+    if raw:
+        try:
+            return Emu(int(float(raw) * 635))
+        except (TypeError, ValueError):
+            pass
+    return None
 
 
 def effective_page_break_before(paragraph):
