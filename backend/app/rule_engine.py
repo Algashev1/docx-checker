@@ -92,7 +92,7 @@ ROMAN_RANGE_RE = re.compile(r"\b[IVXLCDM]+–[IVXLCDM]+\b")
 # Table caption (STO 6.2.5): "Таблица 1 – Название", optionally numbered
 # within a section ("Таблица 2.1") or an appendix ("Таблица А.1").
 TABLE_CAPTION_RE = re.compile(
-    r"^Таблица\s+(?P<num>[А-ЯЁA-Z]\.\d+|\d+(?:\.\d+)*)"
+    r"^Таблица\s+(?:№\s*)?(?P<num>[А-ЯЁA-Z]\.\d+|\d+(?:\.\d+)*)"
     r"(?:\s*(?P<dash>[–—-])\s*(?P<title>\S.*))?$"
 )
 # "Продолжение таблицы 2" -- the repeated header of a split table.
@@ -832,6 +832,15 @@ def _parse_table_caption(stripped):
     }
 
 
+def _is_table_caption_text(text):
+    """True for a table caption/continuation, which has its own formatting rules."""
+    stripped = (text or "").strip()
+    return (
+        _parse_table_caption(stripped) is not None
+        or TABLE_CONTINUATION_LOOSE_RE.match(stripped) is not None
+    )
+
+
 def _iter_body_blocks(document):
     """Yield body-level blocks in document order: ("p", Paragraph) / ("tbl", Table)."""
     for child in document.element.body.iterchildren():
@@ -1292,6 +1301,10 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             text = paragraph.text
             if effective_alignment(paragraph) == WD_ALIGN_PARAGRAPH.CENTER:
                 continue
+            if _is_table_caption_text(text):
+                continue
+            if _get_numpr(paragraph) is not None:
+                continue
             if _is_skippable_for_body_rules(entry, text):
                 continue
             if effective_alignment(paragraph) != WD_ALIGN_PARAGRAPH.JUSTIFY:
@@ -1308,6 +1321,10 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             idx = entry["index"]
             text = paragraph.text
             if effective_alignment(paragraph) == WD_ALIGN_PARAGRAPH.CENTER:
+                continue
+            if _is_table_caption_text(text):
+                continue
+            if _get_numpr(paragraph) is not None:
                 continue
             if _is_skippable_for_body_rules(entry, text):
                 continue
@@ -1338,6 +1355,8 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             text = paragraph.text
             stripped = text.strip()
             if effective_alignment(paragraph) == WD_ALIGN_PARAGRAPH.CENTER:
+                continue
+            if _is_table_caption_text(stripped):
                 continue
             if TABLE_CONTINUATION_LOOSE_RE.match(stripped):
                 continue
