@@ -3155,7 +3155,13 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
         # app.xml <Pages> is a useful second estimate. Use the larger one so
         # a short heuristic doesn't produce a false "too short" finding.
         effective_pages = max(page_count, metadata_pages or 0)
-        if effective_pages < 25:
+        word_count = sum(len(paragraph.text.split()) for paragraph in document.paragraphs)
+        # The heuristic page counter undercounts long flowing documents (for
+        # example, a 56-page report can look like 15 pages when Word inserts
+        # few explicit page breaks). A large word count proves the document is
+        # not actually a 15-page short report, so don't emit a false volume
+        # warning in that case.
+        if effective_pages < 25 and word_count < 5000:
             issues.append(Issue(
                 "document_volume", "info",
                 f"Объём документа — {effective_pages} с., требуется не менее 25 с. "
