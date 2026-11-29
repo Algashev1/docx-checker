@@ -205,15 +205,29 @@ def build_commented_docx(
 
     if unattached:
         # Document-level findings (margins, blank paragraphs, whole-table
-        # issues) have no text run to anchor to. Still show them in Word on
-        # the first text paragraph, otherwise the report looks as if it has no
-        # remarks while the table/summary lists several.
-        target_paragraph = next(
-            (p for p in document.paragraphs if _comment_runs(p) is not None),
-            None,
-        )
-        if target_paragraph is not None:
-            targets = _comment_runs(target_paragraph)
+        # issues) have no text run to anchor to. Attach each one to the nearest
+        # non-empty paragraph so a blank line is not reported on the title page.
+        def nearest_target(index):
+            if index is not None and index >= 0:
+                for candidate in range(index, len(document.paragraphs)):
+                    if _comment_runs(document.paragraphs[candidate]) is not None:
+                        return candidate
+                for candidate in range(index - 1, -1, -1):
+                    if _comment_runs(document.paragraphs[candidate]) is not None:
+                        return candidate
+            return next(
+                (i for i, p in enumerate(document.paragraphs) if _comment_runs(p) is not None),
+                None,
+            )
+
+        pending = {}
+        for issue in unattached:
+            anchor = nearest_target(getattr(issue, "paragraph_index", -1))
+            if anchor is not None:
+                pending.setdefault(anchor, []).append(issue)
+
+        for anchor, group in sorted(pending.items()):
+            targets = _comment_runs(document.paragraphs[anchor])
             comment = document.add_comment(
                 targets,
                 text="",
@@ -221,7 +235,7 @@ def build_commented_docx(
                 initials=initials,
             )
             first = True
-            for issue in unattached:
+            for issue in group:
                 target = comment.paragraphs[0] if first else comment.add_paragraph()
                 first = False
                 label = rule_names.get(issue.rule_code, issue.rule_code)
@@ -231,7 +245,7 @@ def build_commented_docx(
                 body = target.add_run(issue.message)
                 body.font.size = Pt(9)
             comments_added += 1
-            skipped = 0
+        skipped = 0
 
     document.core_properties.comments = (
         f"Автоматическая проверка оформления от {datetime.date.today():%d.%m.%Y}; "

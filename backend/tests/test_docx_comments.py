@@ -46,16 +46,17 @@ class CommentBuilderTests(unittest.TestCase):
             self.output,
             rule_names={"list_item_format": "Оформление пунктов списка"},
         )
-        self.assertEqual(3, result["comments"])
+        self.assertEqual(4, result["comments"])
         self.assertEqual(0, result["skipped"])
 
         document = docx.Document(self.output)
         comments = list(document.comments)
-        self.assertEqual(3, len(comments))
+        self.assertEqual(4, len(comments))
         self.assertIn("Оформление пунктов списка (list_item_format)", comments[0].text)
         self.assertIn("Кегль 12 вместо 14.", comments[0].text)
         self.assertIn("Рисунок не по центру.", comments[1].text)
         self.assertIn("Поля страницы неверны.", comments[2].text)
+        self.assertIn("Пустая строка.", comments[3].text)
         self.assertEqual("Проверка оформления", comments[0].author)
 
     def test_source_document_is_not_modified(self):
@@ -68,9 +69,9 @@ class CommentBuilderTests(unittest.TestCase):
         with zipfile.ZipFile(self.output) as archive:
             self.assertIn("word/comments.xml", archive.namelist())
             xml = archive.read("word/document.xml").decode("utf-8")
-        self.assertEqual(3, xml.count("commentRangeStart"))
-        self.assertEqual(3, xml.count("commentRangeEnd"))
-        self.assertEqual(3, xml.count("commentReference"))
+        self.assertEqual(4, xml.count("commentRangeStart"))
+        self.assertEqual(4, xml.count("commentRangeEnd"))
+        self.assertEqual(4, xml.count("commentReference"))
 
     def test_font_size_comment_highlights_only_wrong_run(self):
         source = Path(self.source)
