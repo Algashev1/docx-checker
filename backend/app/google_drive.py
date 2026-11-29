@@ -18,6 +18,7 @@ from .config import (
     GOOGLE_CLIENT_ID,
     GOOGLE_CLIENT_SECRET,
     GOOGLE_DRIVE_SCOPE,
+    GOOGLE_SHEETS_SCOPE,
     GOOGLE_REDIRECT_URI,
     SECRET_KEY,
 )
@@ -60,7 +61,7 @@ def build_auth_url(state):
         "client_id": GOOGLE_CLIENT_ID,
         "redirect_uri": GOOGLE_REDIRECT_URI,
         "response_type": "code",
-        "scope": f"openid email {GOOGLE_DRIVE_SCOPE}",
+        "scope": f"openid email {GOOGLE_DRIVE_SCOPE} {GOOGLE_SHEETS_SCOPE}",
         "access_type": "offline",
         "prompt": "consent",
         "include_granted_scopes": "true",
@@ -136,6 +137,35 @@ def get_file(access_token, file_id):
     fields = "id,name,mimeType,size,modifiedTime,webViewLink"
     url = f"{DRIVE_API}/files/{urllib.parse.quote(file_id)}?fields={urllib.parse.quote(fields)}"
     return _json_request(url, access_token)
+
+
+def find_folder(access_token, parent_id, name):
+    params = {
+        "q": (
+            f"'{parent_id}' in parents and trashed = false "
+            f"and mimeType = 'application/vnd.google-apps.folder' "
+            f"and name = '{name.replace(chr(39), chr(92) + chr(39))}'"
+        ),
+        "fields": "files(id,name)",
+        "pageSize": "10",
+    }
+    url = f"{DRIVE_API}/files?{urllib.parse.urlencode(params)}"
+    files = _json_request(url, access_token).get("files", [])
+    return files[0] if files else None
+
+
+def create_folder(access_token, parent_id, name):
+    metadata = json.dumps({
+        "name": name,
+        "mimeType": "application/vnd.google-apps.folder",
+        "parents": [parent_id],
+    }, ensure_ascii=False).encode("utf-8")
+    fields = "id,name,webViewLink"
+    url = f"{DRIVE_API}/files?fields={urllib.parse.quote(fields)}"
+    return _json_request(
+        url, access_token, method="POST", data=metadata,
+        content_type="application/json; charset=UTF-8",
+    )
 
 
 def list_files(access_token, folder_id, page_token=None):

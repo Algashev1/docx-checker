@@ -34,3 +34,4 @@ GOOGLE_FRONTEND_REDIRECT = os.environ.get(
     "GOOGLE_FRONTEND_REDIRECT", "http://localhost:5173/google"
 )
 GOOGLE_DRIVE_SCOPE = "https://www.googleapis.com/auth/drive"
+GOOGLE_SHEETS_SCOPE = "https://www.googleapis.com/auth/spreadsheets"

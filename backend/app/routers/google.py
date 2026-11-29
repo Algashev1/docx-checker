@@ -17,6 +17,7 @@ from ..config import (
     GOOGLE_DRIVE_SCOPE,
     GOOGLE_FRONTEND_REDIRECT,
     GOOGLE_REDIRECT_URI,
+    GOOGLE_SHEETS_SCOPE,
     SECRET_KEY,
     STORAGE_DIR,
 )
@@ -127,7 +128,7 @@ def google_status(
         "configured": is_configured(),
         "connected": credential is not None,
         "email": credential.email if credential else None,
-        "scope": GOOGLE_DRIVE_SCOPE,
+        "scope": f"{GOOGLE_DRIVE_SCOPE} {GOOGLE_SHEETS_SCOPE}",
         "redirect_uri": GOOGLE_REDIRECT_URI,
     }
 
