@@ -1712,7 +1712,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 # A Word auto-list gets its visible indent from the numbering
                 # definition (left/hanging indent), not from firstLine. Only
                 # typed list items carry the red-line indent in the paragraph.
-                if _get_numpr(paragraphs[e2["index"]]) is None:
+                if _get_numpr(paragraphs[e2["index"]]) is None and kind == "numbered":
                     indent = effective_first_line_indent(paragraphs[e2["index"]])
                     if indent is None:
                         reasons.append("пункт списка должен иметь абзацный отступ 1.25 см")

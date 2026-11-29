@@ -292,12 +292,12 @@ class ListTests(EngineTestCase):
         self._item(doc, "2. Второй пункт.")
         self.assert_issue(doc, "list_item_format", "«N)»")
 
-    def test_list_item_without_indent_is_flagged(self):
+    def test_manual_dash_list_without_indent_is_allowed(self):
         doc = make_doc()
         doc.add_paragraph("Список:")
         doc.add_paragraph("- пункт без отступа;")
         doc.add_paragraph("- последний пункт.")
-        self.assert_issue(doc, "list_item_format", "абзацный отступ")
+        self.assert_no_issue(doc, "list_item_format")
 
     def test_proper_name_at_start_is_allowed(self):
         doc = make_doc()
