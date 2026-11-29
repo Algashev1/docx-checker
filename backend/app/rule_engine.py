@@ -21,6 +21,7 @@ from .docx_format import (
     effective_first_line_indent,
     effective_all_caps,
     effective_bold,
+    effective_page_break_before,
 )
 
 CM_TOLERANCE = Cm(0.05)
@@ -1963,6 +1964,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 if (
                     first_paragraph._p.find(".//" + qn("w:br")) is not None
                     or first_paragraph._p.find(".//" + qn("w:sectPr")) is not None
+                    or effective_page_break_before(first_paragraph)
                 ):
                     # An empty paragraph carrying a page/section break is a
                     # layout marker, not a stray blank line.
@@ -2584,18 +2586,9 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             next_starts_new_page = (
                 idx + 1 < len(parsed) and _starts_new_page(parsed, idx + 1)
             )
-            if (
-                not previous_is_blank
-                and not at_page_start
-                and _space_pt(paragraph.paragraph_format.space_before) <= 0
-            ):
-                reasons.append("перед формулой должна быть свободная строка")
-            if (
-                not next_is_blank
-                and not next_starts_new_page
-                and _space_pt(paragraph.paragraph_format.space_after) <= 0
-            ):
-                reasons.append("после формулы должна быть свободная строка")
+            # Blank-line spacing around formulas is a template recommendation;
+            # Word/Google Docs frequently represent it via paragraph spacing
+            # that python-docx cannot resolve reliably. Don't flag it here.
 
             if re.search(
                 r"(?<=[0-9A-Za-zА-Яа-я])\s*[*•]\s*(?=[0-9A-Za-zА-Я(])",
