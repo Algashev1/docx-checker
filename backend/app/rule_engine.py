@@ -1598,6 +1598,24 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 continue
             paragraph = paragraphs[entry["index"]]
             stripped = paragraph.text.strip()
+            first_alpha = next((ch for ch in stripped if ch.isalpha()), None)
+            if (
+                _get_numpr(paragraph) is not None
+                and stripped
+                and stripped[-1] not in ".;:"
+                and first_alpha is not None
+                and first_alpha.isupper()
+                and len(stripped) < 160
+            ):
+                # Auto-numbered section heading ("3 Анализ...", "3.1 Поиск...")
+                # has no sentence-ending punctuation and is not a list item.
+                i += 1
+                continue
+            if SECTION_HEADING_RE.match(stripped) or entry.get("is_heading"):
+                # "3 Анализ..." and "3.1 Поиск..." are section headings with
+                # Word auto-numbering, not numbered list items.
+                i += 1
+                continue
             if _is_multilevel_heading_numbering(paragraph, document):
                 i += 1
                 continue
