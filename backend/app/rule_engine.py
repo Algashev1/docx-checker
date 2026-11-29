@@ -217,6 +217,17 @@ class Issue:
         }
 
 
+def is_blocking_issue(issue):
+    """Info and an oversized-but-accepted referat do not block acceptance."""
+    severity = getattr(issue, "severity", "")
+    message = getattr(issue, "message", "") or ""
+    if severity == "info":
+        return False
+    if getattr(issue, "rule_code", "") == "referat_format" and "принимается с предупреждением" in message:
+        return False
+    return True
+
+
 def _document_default_font_name(document):
     """Concrete font from docDefaults/rPrDefault/rFonts, if it has one."""
     try:
@@ -2766,13 +2777,23 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 if entry["index"] not in excluded_indices
             )
             if len(abstract_text) > 850:
-                issues.append(Issue(
-                    "referat_format", "info",
-                    f"Текст реферата занимает {len(abstract_text)} знаков, "
-                    "рекомендуемый объём — не более 850 знаков (это рекомендация, не ошибка).",
-                    paragraph_index=start, page_number=heading_entry["page_number"],
-                    excerpt=_excerpt(abstract_text, 60),
-                ))
+                if len(abstract_text) <= 1500:
+                    issues.append(Issue(
+                        "referat_format", "warning",
+                        f"Текст реферата занимает {len(abstract_text)} знаков, "
+                        "рекомендуемый объём — не более 850 знаков; объём до 1500 знаков "
+                        "— работа принимается с предупреждением.",
+                        paragraph_index=start, page_number=heading_entry["page_number"],
+                        excerpt=_excerpt(abstract_text, 60),
+                    ))
+                else:
+                    issues.append(Issue(
+                        "referat_format", "warning",
+                        f"Текст реферата занимает {len(abstract_text)} знаков, "
+                        "это больше 1500 знаков — реферат нужно сократить.",
+                        paragraph_index=start, page_number=heading_entry["page_number"],
+                        excerpt=_excerpt(abstract_text, 60),
+                    ))
 
     # 22. source_format -- STO 5.9/6.4: numbered bibliography entries, Arabic
     # numerals without a dot, in-text [3] / [10, с. 96] references, sources

@@ -931,7 +931,8 @@ class ReferatTests(EngineTestCase):
         self._referat(doc, text="Слово " * 200)
         found = self.issues(doc, "referat_format")
         self.assertIn("850", self.messages(found))
-        self.assertTrue(any(issue.severity == "info" for issue in found))
+        self.assertTrue(any(issue.severity == "warning" for issue in found))
+        self.assertTrue(any("принимается с предупреждением" in issue.message for issue in found))
 
     def test_referat_is_not_listed_in_contents(self):
         doc = make_doc()
