@@ -86,6 +86,26 @@ def _mark_run(run, highlight):
         underline.set(qn("w:color"), "C00000")
 
 
+def _remove_existing_comments(document):
+    """Drop comments from a previously generated report before re-commenting."""
+    try:
+        for rel in list(document.part.rels.values()):
+            if rel.reltype.endswith("/comments"):
+                document.part.drop_rel(rel.rId)
+    except Exception:
+        pass
+    body = document.element.body
+    for element in list(body.iter()):
+        if element.tag in (
+            qn("w:commentRangeStart"),
+            qn("w:commentRangeEnd"),
+            qn("w:commentReference"),
+        ):
+            parent = element.getparent()
+            if parent is not None:
+                parent.remove(element)
+
+
 def build_commented_docx(
     source_path,
     issues,
@@ -110,6 +130,7 @@ def build_commented_docx(
     Returns {"comments": int, "skipped": int}.
     """
     document = docx.Document(source_path)
+    _remove_existing_comments(document)
     rule_names = rule_names or {}
 
     by_paragraph = {}
