@@ -2085,9 +2085,10 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             sections = document.sections
             problems = []
 
-            if not any(_footer_has_center_paragraph(section) for section in sections):
+            has_page_field = any(_footer_has_page_field(section) for section in sections)
+            if not any(_footer_has_center_paragraph(section) for section in sections) and not has_page_field:
                 problems.append("не найден центрированный абзац в нижнем колонтитуле")
-            if not any(_footer_has_page_field(section) for section in sections):
+            if not has_page_field:
                 problems.append("не найдено поле номера страницы (PAGE) в нижнем колонтитуле")
 
             if any(
