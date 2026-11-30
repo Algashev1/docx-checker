@@ -805,6 +805,8 @@ def _looks_like_proper_name_start(text):
         return True  # API, SQL, ...
     if any(ch.isupper() for ch in first[1:]):
         return True  # CamelCase class names, УзелЭлектросети
+    if re.match(r"^[a-z][a-z0-9.+_-]*\s*[–-]\s", text):
+        return True  # k6 — ..., iOS — ...
     # "Электросеть – корневой класс..." is a defined term.
     if re.match(r"^[А-ЯЁ][^.!?]{0,80}\s[–-]\s", text):
         return True
@@ -1691,7 +1693,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 body_stripped = body.rstrip()
                 first_alpha = next((ch for ch in body_stripped if ch.isalpha()), None)
                 if multi:
-                    if first_alpha and first_alpha.islower():
+                    if first_alpha and first_alpha.islower() and not _looks_like_proper_name_start(body_stripped):
                         reasons.append("пункт списка из нескольких предложений должен начинаться с прописной буквы")
                 elif first_alpha and first_alpha.isupper() and not _looks_like_proper_name_start(body_stripped):
                     reasons.append(
