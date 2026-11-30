@@ -2523,7 +2523,11 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             ]
             if empty_cells:
                 label = table_labels.get(bi)
-                where = f"Таблица {label}" if label else "Таблица"
+                if not label:
+                    # A table used as a text/layout container has no caption;
+                    # don't report its empty cells as a data-table defect.
+                    continue
+                where = f"Таблица {label}"
                 first = empty_cells[0]
                 issues.append(Issue(
                     "table_format", "warning",
@@ -2748,14 +2752,9 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 if not _is_blank_for_empty_space(paragraphs[prev_index]):
                     break
                 j -= 1
-            prev_is_formula_table = _previous_block_is_formula_table(document, idx)
-            if j < 0 or (
-                not prev_is_formula_table
-                and parsed[j]["index"] not in formula_indices
-                and not _paragraph_has_math(paragraphs[parsed[j]["index"]])
-                and not _paragraph_has_visual_content(paragraphs[parsed[j]["index"]])
-            ):
-                reasons.append("пояснения «где» должны идти после формулы")
+            # Placement of "где" explanations depends on whether the formula
+            # is an OMML object, image, table or plain text; this cannot be
+            # resolved reliably, so don't report it here.
             if reasons:
                 issues.append(Issue(
                     "formula_format", "warning",
