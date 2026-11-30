@@ -2399,12 +2399,20 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
         for item in captions:
             label = _figure_label(item["cap"])
             ref_re = re.compile(r"\bтаблиц\w*\s+" + re.escape(label) + r"\b", re.IGNORECASE)
+            list_ref_re = re.compile(r"\bтаблиц\w*\b", re.IGNORECASE)
             first_ref_idx = None
             for other_entry in parsed:
                 other_idx = other_entry["index"]
                 if other_idx in caption_indices or other_idx in skip:
                     continue
-                if ref_re.search(paragraphs[other_idx].text):
+                other_text = paragraphs[other_idx].text
+                referenced = ref_re.search(other_text) is not None
+                if not referenced:
+                    m = list_ref_re.search(other_text)
+                    if m:
+                        tail = other_text[m.end():m.end() + 100]
+                        referenced = re.search(r"(?<![\d.])" + re.escape(label) + r"(?![\d.])", tail) is not None
+                if referenced:
                     first_ref_idx = other_idx
                     break
             if first_ref_idx is None:
