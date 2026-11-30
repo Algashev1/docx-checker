@@ -2580,7 +2580,12 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     and first_token[0].islower()
                     and any(ch.isupper() for ch in first_token[1:])
                 )
-                if (first_alpha.islower() and not camel_brand) or text.endswith("."):
+                # Mathematical/technical column designations ("p", "W_q", "N")
+                # are legitimately written in Latin lowercase.
+                symbol_header = bool(
+                    re.fullmatch(r"[^\u0400-\u04FF]{1,20}", text)
+                )
+                if (first_alpha.islower() and not camel_brand and not symbol_header) or text.endswith("."):
                     bad_columns.append(column)
             if bad_columns:
                 columns = ", ".join(str(column) for column in bad_columns)
