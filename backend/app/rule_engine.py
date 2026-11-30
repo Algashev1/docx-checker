@@ -2607,10 +2607,9 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             # edge; the paragraph alignment itself can be right or justified.
             centered = alignment == WD_ALIGN_PARAGRAPH.CENTER or (
                 number is not None
-                and "\t" in paragraph.text
                 and (
-                    alignment == WD_ALIGN_PARAGRAPH.RIGHT
-                    or _paragraph_has_math(paragraph)
+                    "\t" in paragraph.text
+                    or (alignment == WD_ALIGN_PARAGRAPH.RIGHT and _paragraph_has_math(paragraph))
                 )
             )
             if not centered:
