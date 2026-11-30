@@ -652,6 +652,17 @@ def _build_skip_indices(parsed):
                     break
                 skip.add(parsed[j]["index"])
                 j += 1
+
+    # Appendices commonly contain source code/listing. Their contents are not
+    # checked for formatting (font, indent, lists, formulas, tables, ...);
+    # only the appendix heading itself remains visible to the heading rules.
+    appendix_starts = [
+        i for i, e in enumerate(parsed)
+        if (_structural_key((e.get("text") or "").strip().upper()) or "").startswith("ПРИЛОЖЕНИЕ")
+    ]
+    for pos, start in enumerate(appendix_starts):
+        end = appendix_starts[pos + 1] if pos + 1 < len(appendix_starts) else len(parsed)
+        skip.update(parsed[j]["index"] for j in range(start + 1, end))
     return skip
 
 
