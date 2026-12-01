@@ -89,6 +89,12 @@ def effective_alignment(paragraph):
 
 def effective_first_line_indent(paragraph):
     """First-line indent including style inheritance (None = no indent)."""
+    # A leading tab is a common manual way to make a red line in Word.
+    try:
+        if paragraph.text.startswith("\t"):
+            return Emu(450000)  # 1.25 cm
+    except Exception:
+        pass
     direct = _direct_paragraph_format(paragraph, "first_line_indent")
     if direct is not None:
         return direct
