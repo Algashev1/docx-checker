@@ -2831,7 +2831,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             ]
 
             volume_entry = body_entries[0] if body_entries else None
-            if volume_entry is None or not _looks_like_volume_line(volume_entry[1].text.strip()):
+            if volume_entry is None or not _looks_like_volume_line(volume_entry[0]["text"].strip()):
                 issues.append(Issue(
                     "referat_format", "warning",
                     "В реферате нет первой строки со сведениями об объёме "
