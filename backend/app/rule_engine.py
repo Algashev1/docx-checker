@@ -1622,6 +1622,15 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 continue
             paragraph = paragraphs[entry["index"]]
             stripped = paragraph.text.strip()
+            if re.match(r"^\d+(?:\.\d+)*\s+[А-ЯЁ]", stripped):
+                # Numbered section heading even when it has no heading style.
+                i += 1
+                continue
+            if stripped[:1] in ("-", "–", "—") and _paragraph_has_math(paragraph):
+                # A formula-definition list item: the text starts with a
+                # rendered symbol, so its visible body is not a text list.
+                i += 1
+                continue
             first_alpha = next((ch for ch in stripped if ch.isalpha()), None)
             if (
                 _get_numpr(paragraph) is not None
