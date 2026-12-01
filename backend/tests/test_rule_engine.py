@@ -1013,10 +1013,10 @@ class AppendixTests(EngineTestCase):
         self._appendix(doc, letter="Ё")
         self.assert_issue(doc, "appendix_format", "не используется")
 
-    def test_appendix_title_must_be_centered(self):
+    def test_appendix_heading_must_be_centered(self):
         doc = make_doc()
         self._appendix(doc)
-        doc.paragraphs[-1].alignment = WD_ALIGN_PARAGRAPH.LEFT
+        doc.paragraphs[-2].alignment = WD_ALIGN_PARAGRAPH.LEFT
         self.assert_issue(doc, "appendix_format", "по центру")
 
     def test_appendix_reference_is_required(self):

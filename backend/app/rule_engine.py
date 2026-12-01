@@ -3141,6 +3141,9 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             else:
                 reasons.append(f"буква «{letter}» не используется для обозначения приложений")
 
+            if effective_alignment(paragraphs[idx]) != WD_ALIGN_PARAGRAPH.CENTER:
+                reasons.append("заголовок приложения должен быть выровнен по центру")
+
             j = i + 1
             while j < len(parsed) and not (parsed[j].get("text") or "").strip():
                 j += 1
@@ -3160,14 +3163,6 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 or _structural_key(next_text.upper()) is not None
             ):
                 reasons.append("после строки «ПРИЛОЖЕНИЕ …» должен быть заголовок приложения")
-            else:
-                title_paragraph = paragraphs[parsed[j]["index"]]
-                title_text = title_paragraph.text.strip()
-                if effective_alignment(title_paragraph) != WD_ALIGN_PARAGRAPH.CENTER:
-                    reasons.append("заголовок приложения должен быть выровнен по центру")
-                first_alpha = next((ch for ch in title_text if ch.isalpha()), None)
-                if first_alpha and first_alpha.islower():
-                    reasons.append("заголовок приложения должен начинаться с прописной буквы")
 
             ref_re = re.compile(
                 r"приложени\w*\s+" + re.escape(letter) + r"\b",
