@@ -142,7 +142,7 @@ WHERE_RE = re.compile(r"^где\b", re.IGNORECASE)
 # wording/order is not fixed by the template, so check the required facts
 # (pages, figures, tables, sources) rather than one exact phrase.
 REFERAT_VOLUME_PATTERNS = (
-    r"\d+\s*(?:с\.|с(?:[,;]|\s|$)|стр\.|страниц\w*)",
+    r"\d+\s*(?:[сc]\.|[сc](?:[,;]|\s|$)|стр\.|страниц\w*)",
     r"\d+\s*(?:рисун\w*|рис\.)",
     r"\d+\s*(?:таблиц\w*|табл\.)",
     r"\d+\s*(?:источник\w*)",
@@ -545,6 +545,8 @@ def _image_has_following_caption(parsed, paragraphs, image_index):
         stripped = parsed[j]["text"].strip()
         if _parse_figure_caption(stripped) is not None:
             return True
+        if re.match(r"(?i)^рисунок\s+\d+(?:\.\d+)*\s+\S", stripped):
+            return True
         if not first:
             if stripped:
                 return False
@@ -568,6 +570,8 @@ def _is_skippable_for_body_rules(entry, text):
     if SECTION_HEADING_RE.match(stripped):
         return True
     if _parse_figure_caption(stripped) is not None:
+        return True
+    if re.match(r"(?i)^при\s+ограничениях\b", stripped):
         return True
     if _parse_table_caption(stripped) is not None:
         return True
@@ -785,10 +789,23 @@ def _get_numpr(paragraph):
     if pPr is None:
         return None
     numPr = pPr.numPr
-    if numPr is None or numPr.numId is None:
-        return None
-    ilvl = numPr.ilvl.val if numPr.ilvl is not None else 0
-    return (numPr.numId.val, ilvl)
+    if numPr is not None and numPr.numId is not None:
+        ilvl = numPr.ilvl.val if numPr.ilvl is not None else 0
+        return (numPr.numId.val, ilvl)
+    # Numbering may live on the paragraph style rather than directly on the
+    # paragraph (common for the "Список использованных источников" style).
+    try:
+        style = paragraph.style
+        while style is not None:
+            style_pPr = style.element.pPr
+            style_numPr = style_pPr.numPr if style_pPr is not None else None
+            if style_numPr is not None and style_numPr.numId is not None:
+                ilvl = style_numPr.ilvl.val if style_numPr.ilvl is not None else 0
+                return (style_numPr.numId.val, ilvl)
+            style = getattr(style, "base_style", None)
+    except Exception:
+        pass
+    return None
 
 
 def _looks_like_proper_name_start(text):
@@ -933,6 +950,10 @@ def _is_table_caption_text(text):
     return (
         _parse_table_caption(stripped) is not None
         or TABLE_CONTINUATION_LOOSE_RE.match(stripped) is not None
+        or re.match(
+            r"(?i)^таблица\s+(?:№\s*)?(?:\d+(?:\.\d+)*|[А-ЯЁA-Z]\.\d+)\s+\S",
+            stripped,
+        ) is not None
     )
 
 
@@ -1324,6 +1345,10 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             paragraph = paragraphs[idx]
             if not paragraph.text.strip():
                 continue
+            if _paragraph_has_math(paragraph):
+                # Equation runs use the math font (KaTeX_Main/Cambria Math);
+                # that is not a body-text font violation.
+                continue
             text_runs = [run for run in paragraph.runs if run.text.strip()]
             total_chars = sum(len(run.text.strip()) for run in text_runs)
             min_wrong_chars = max(5, int(total_chars * 0.1))
@@ -1335,6 +1360,8 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             for run in text_runs:
                 if font_name_enabled:
                     name = _resolve_run_font_name(run, paragraph, document)
+                    if name and name.strip().lower().startswith(("katex", "cambria math")):
+                        continue
                     if name and not _is_times_new_roman(name):
                         key = name.strip()
                         wrong_names[key] = wrong_names.get(key, 0) + len(run.text.strip())
