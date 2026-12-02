@@ -276,14 +276,13 @@ class ListTests(EngineTestCase):
         self._item(doc, "3) Анализ результатов. Для каждого показателя вычислялись средние значения.")
         self.assert_no_issue(doc, "list_item_format")
 
-    def test_mixed_list_styles_are_flagged(self):
+    def test_mixed_list_styles_are_not_flagged(self):
         doc = make_doc()
         doc.add_paragraph("Список:")
         self._item(doc, "1) Первый пункт.")
         self._item(doc, "2) второй пункт;")
         found = self.issues(doc, "list_item_format")
-        self.assertTrue(found)
-        self.assertIn("единообразным", self.messages(found))
+        self.assertNotIn("единообразным", self.messages(found))
 
     def test_numbered_item_with_period_is_flagged(self):
         doc = make_doc()

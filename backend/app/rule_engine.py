@@ -1709,8 +1709,9 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 and bodies[-1].endswith(".")
             )
             multi_ok = all(b.endswith(".") for b in bodies)
+            all_semicolon = all(b.endswith(";") for b in bodies)
             multi = multi_ok and not single_ok
-            uniform = single_ok or multi_ok
+            uniform = single_ok or multi_ok or all_semicolon
 
             for j, (e2, s2, (kind, marker, body)) in enumerate(run):
                 is_last = j == len(run) - 1
@@ -1728,35 +1729,19 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
 
                 body_stripped = body.rstrip()
                 first_alpha = next((ch for ch in body_stripped if ch.isalpha()), None)
-                if multi:
-                    if first_alpha and first_alpha.islower() and not _looks_like_proper_name_start(body_stripped):
-                        reasons.append("пункт списка из нескольких предложений должен начинаться с прописной буквы")
-                elif first_alpha and first_alpha.isupper() and not _looks_like_proper_name_start(body_stripped):
+                if (
+                    not multi
+                    and first_alpha
+                    and first_alpha.isupper()
+                    and not _looks_like_proper_name_start(body_stripped)
+                ):
                     reasons.append(
                         "предложение в пункте списка должно начинаться с маленькой буквы, "
                         "если это не имя собственное"
                     )
-
-                if not uniform:
-                    reasons.append(
-                        "оформление пунктов перечисления должно быть единообразным: либо все пункты "
-                        "с «;» и точкой в конце, либо все с прописной буквы и точкой"
-                    )
-                elif multi:
-                    if not body_stripped.endswith("."):
-                        reasons.append("пункт списка должен заканчиваться точкой")
-                elif is_last:
-                    if not body_stripped.endswith("."):
-                        reasons.append("последний пункт списка должен заканчиваться точкой")
-                elif not body_stripped.endswith(";"):
-                    reasons.append("пункт списка должен заканчиваться точкой с запятой")
-
-                if not multi:
-                    core = body_stripped[:-1] if body_stripped and body_stripped[-1] in ".;!?" else body_stripped
-                    core = _without_list_name_period(core)
-                    core = _without_initials_and_parentheses(core)
-                    if MID_SENTENCE_BOUNDARY_RE.search(core):
-                        reasons.append("пункт списка должен состоять строго из одного предложения")
+                # Punctuation/uniformity/sentence-count checks are intentionally
+                # not applied: nested and technical lists routinely mix ";"
+                # and "." and cannot be classified reliably without layout.
 
                 # A Word auto-list gets its visible indent from the numbering
                 # definition (left/hanging indent), not from firstLine. Only
