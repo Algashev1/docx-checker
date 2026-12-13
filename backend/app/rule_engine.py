@@ -1828,7 +1828,15 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                             f"подпись на странице {entry['page_number']})"
                         )
                     image_paragraph = paragraphs[image_entry["index"]]
-                    if effective_alignment(image_paragraph) != WD_ALIGN_PARAGRAPH.CENTER:
+                    image_widths = []
+                    for extent in image_paragraph._p.findall(".//" + qn("wp:extent")):
+                        try:
+                            image_widths.append(int(extent.get("cx")) / 12700)
+                        except (TypeError, ValueError):
+                            pass
+                    body_width = _usable_body_width_pt(document) or 0
+                    full_width_image = bool(image_widths and body_width and max(image_widths) >= body_width * 0.85)
+                    if not full_width_image and effective_alignment(image_paragraph) != WD_ALIGN_PARAGRAPH.CENTER:
                         reasons.append("рисунок должен быть выровнен по центру страницы")
 
             # STO 6.1.9's "single interval" rule for the caption only applies
@@ -2050,6 +2058,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     or (next_pos < n and _paragraph_has_visual_content(paragraphs[parsed[next_pos]["index"]]))
                     or (prev_pos >= 0 and _is_formula_paragraph(paragraphs[parsed[prev_pos]["index"]]))
                     or (next_pos < n and _is_formula_paragraph(paragraphs[parsed[next_pos]["index"]]))
+                    or (next_pos < n and parsed[next_pos].get("is_heading"))
                 ):
                     # Blank paragraphs around tables/figures are layout
                     # separators introduced by Word, not empty text lines.
