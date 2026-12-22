@@ -808,6 +808,34 @@ def _get_numpr(paragraph):
     return None
 
 
+def _is_heading_paragraph(entry, paragraph):
+    """True for structural/section headings (used by the bold check)."""
+    text = (paragraph.text or "").strip()
+    if not text:
+        return False
+    upper = text.upper()
+    if entry.get("is_heading"):
+        return True
+    if _looks_like_structural_title(upper):
+        return True
+    if SECTION_HEADING_RE.match(text):
+        return True
+    if APPENDIX_HEADING_RE.match(upper):
+        return True
+    numpr = _get_numpr(paragraph)
+    if numpr is not None:
+        first_alpha = next((ch for ch in text if ch.isalpha()), None)
+        if (
+            numpr[1] > 0
+            and len(text) < 160
+            and text[-1] not in ".;:"
+            and first_alpha is not None
+            and first_alpha.isupper()
+        ):
+            return True
+    return False
+
+
 def _looks_like_proper_name_start(text):
     """A list item may legitimately start with a product/class/command name."""
     text = (text or "").lstrip()
@@ -1410,6 +1438,8 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             if idx in body_skip:
                 continue
             paragraph = paragraphs[idx]
+            if _is_heading_paragraph(entry, paragraph):
+                continue
             text = paragraph.text
             if not text.strip():
                 continue
@@ -1422,6 +1452,29 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 issues.append(Issue(
                     "no_bold", "warning",
                     "Полужирное начертание не применяется в тексте учебного документа.",
+                    paragraph_index=idx, page_number=entry["page_number"],
+                    excerpt=_excerpt(text),
+                ))
+
+    # 4b. heading_bold -- headings must not be semi-bold/bold.
+    if enabled("heading_bold"):
+        for entry in parsed:
+            idx = entry["index"]
+            if idx in body_skip:
+                continue
+            paragraph = paragraphs[idx]
+            if not _is_heading_paragraph(entry, paragraph):
+                continue
+            text = paragraph.text
+            if any(
+                effective_bold(run, paragraph)
+                and re.search(r"[0-9A-Za-zА-Яа-яЁё]", run.text)
+                for run in paragraph.runs
+                if run.text.strip()
+            ):
+                issues.append(Issue(
+                    "heading_bold", "warning",
+                    "Заголовок не должен быть полужирным.",
                     paragraph_index=idx, page_number=entry["page_number"],
                     excerpt=_excerpt(text),
                 ))
