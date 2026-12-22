@@ -1691,6 +1691,20 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     break
                 p2 = paragraphs[e2["index"]]
                 s2 = p2.text.strip()
+                first_alpha2 = next((ch for ch in s2 if ch.isalpha()), None)
+                if (
+                    e2.get("is_heading")
+                    or SECTION_HEADING_RE.match(s2)
+                    or (
+                        _get_numpr(p2) is not None
+                        and s2
+                        and s2[-1] not in ".;:"
+                        and first_alpha2 is not None
+                        and first_alpha2.isupper()
+                        and len(s2) < 160
+                    )
+                ):
+                    break
                 c2 = _classify_list_item(e2, p2, s2, numbering_map)
                 if c2 is None:
                     break
