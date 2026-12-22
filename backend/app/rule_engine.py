@@ -2623,6 +2623,9 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             for column, text in enumerate(_row_texts(obj), start=1):
                 if not text or text.startswith("№"):
                     continue
+                if text[0].isdigit():
+                    # "95-й процентиль", "3σ" etc. are valid technical headers.
+                    continue
                 first_alpha = next((ch for ch in text if ch.isalpha()), None)
                 if first_alpha is None:
                     continue
