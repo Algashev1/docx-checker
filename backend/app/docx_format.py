@@ -104,6 +104,8 @@ def effective_first_line_indent(paragraph):
         pPr = paragraph._p.pPr
         ind = pPr.find(qn("w:ind")) if pPr is not None else None
         raw = ind.get(qn("w:firstLine")) if ind is not None else None
+        if not raw and ind is not None:
+            raw = ind.get(qn("w:left"))
         if raw:
             return Emu(int(float(raw) * 635))
     except (TypeError, ValueError, AttributeError):
