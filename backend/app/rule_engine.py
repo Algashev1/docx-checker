@@ -2672,8 +2672,13 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             pid = block_para[bi]
             if pid is not None and pid in skip:
                 continue
+            header_cells = _row_texts(obj)
+            if header_cells and re.match(r"(?i)^[а-яё]\)\s", header_cells[0]):
+                # "а) Время записи" -- a subtable label spanning the row, not
+                # a column header.
+                continue
             bad_columns = []
-            for column, text in enumerate(_row_texts(obj), start=1):
+            for column, text in enumerate(header_cells, start=1):
                 if not text or text.startswith("№"):
                     continue
                 if text[0].isdigit():
@@ -2692,6 +2697,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 # are legitimately written in Latin lowercase.
                 symbol_header = bool(
                     re.fullmatch(r"[^\u0400-\u04FF]{1,20}", text)
+                    or re.match(r"^[A-Za-z][A-Za-z0-9_-]*\d", text)
                 )
                 if (first_alpha.islower() and not camel_brand and not symbol_header) or text.endswith("."):
                     bad_columns.append(column)
