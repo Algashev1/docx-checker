@@ -1940,7 +1940,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     m = list_ref_re.search(other_text)
                     if m:
                         tail = other_text[m.end():m.end() + 100]
-                        referenced = re.search(r"(?<![\d.])" + re.escape(label) + r"(?![\d.])", tail) is not None
+                        referenced = re.search(r"(?<![\d.])" + re.escape(label) + r"(?!\d)", tail) is not None
                 if referenced:
                     first_ref_idx = other_idx
                     break
@@ -2476,7 +2476,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     m = list_ref_re.search(other_text)
                     if m:
                         tail = other_text[m.end():m.end() + 100]
-                        referenced = re.search(r"(?<![\d.])" + re.escape(label) + r"(?![\d.])", tail) is not None
+                        referenced = re.search(r"(?<![\d.])" + re.escape(label) + r"(?!\d)", tail) is not None
                 if referenced:
                     first_ref_idx = other_idx
                     break
