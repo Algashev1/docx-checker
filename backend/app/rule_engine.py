@@ -2738,6 +2738,8 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
         for entry, paragraph in formulas:
             idx = entry["index"]
             text = paragraph.text.strip()
+            if _is_table_caption_text(text) or _parse_figure_caption(text) is not None:
+                continue
             # An OMML equation has no plain text in paragraph.text; alignment
             # and spacing checks based on text/paragraph formatting are not
             # reliable for it and produce empty "Формула «»" findings. The
@@ -3333,6 +3335,8 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             for entry, text in entries:
                 m = DEFINITION_ENTRY_RE.match(text)
                 if not m:
+                    if text.endswith(":"):
+                        previous_rank = {"cyr": None, "lat": None}
                     if DEFINITION_BAD_SEPARATOR_RE.match(text):
                         issues.append(Issue(
                             "definitions_format", "warning",
