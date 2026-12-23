@@ -1635,6 +1635,12 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             paragraph = paragraphs[idx]
             text = paragraph.text
             stripped = text.strip()
+            if re.match(r"^\d+\xa0", stripped):
+                # "1<NBSP>..." is a manually numbered list item, not a section.
+                continue
+            if re.match(r"^\d+\s", stripped) and stripped.endswith("."):
+                # "1 Производительность. ..." is a numbered requirement, not a heading.
+                continue
             m = SECTION_HEADING_RE.match(stripped)
             if not m:
                 continue
@@ -1680,6 +1686,10 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 continue
             paragraph = paragraphs[idx]
             stripped = paragraph.text.strip()
+            if re.match(r"^\d+\xa0", stripped):
+                continue
+            if re.match(r"^\d+\s", stripped) and stripped.endswith("."):
+                continue
             if not TOP_LEVEL_SECTION_RE.match(stripped):
                 continue
             if _structural_key(stripped.upper()) is not None:
