@@ -663,6 +663,7 @@ def _build_skip_indices(parsed):
     appendix_starts = [
         i for i, e in enumerate(parsed)
         if re.match(r"^ПРИЛОЖЕНИЕ\s+[А-ЯЁA-Z]", (e.get("text") or "").strip().upper())
+        and not _is_toc_paragraph(e)
     ]
     for pos, start in enumerate(appendix_starts):
         end = appendix_starts[pos + 1] if pos + 1 < len(appendix_starts) else len(parsed)
@@ -2138,6 +2139,8 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     or (next_pos < n and _paragraph_has_visual_content(paragraphs[parsed[next_pos]["index"]]))
                     or (prev_pos >= 0 and _is_formula_paragraph(paragraphs[parsed[prev_pos]["index"]]))
                     or (next_pos < n and _is_formula_paragraph(paragraphs[parsed[next_pos]["index"]]))
+                    or (prev_pos >= 0 and _paragraph_has_math(paragraphs[parsed[prev_pos]["index"]]))
+                    or (next_pos < n and _paragraph_has_math(paragraphs[parsed[next_pos]["index"]]))
                     or (next_pos < n and parsed[next_pos].get("is_heading"))
                 ):
                     # Blank paragraphs around tables/figures are layout
@@ -2689,6 +2692,10 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 if text[0].isdigit():
                     # "95-й процентиль", "3σ" etc. are valid technical headers.
                     continue
+                if text.startswith((",", ";", ":")):
+                    # Header cell contains a formula object; only its unit text
+                    # (", %", ", п.п.") is exposed by python-docx.
+                    continue
                 first_alpha = next((ch for ch in text if ch.isalpha()), None)
                 if first_alpha is None:
                     continue
@@ -2702,6 +2709,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 # are legitimately written in Latin lowercase.
                 symbol_header = bool(
                     re.fullmatch(r"[^\u0400-\u04FF]{1,20}", text)
+                    or re.match(r"^[^\u0400-\u04FF]", text)
                     or re.match(r"^[A-Za-z][A-Za-z0-9_-]*\d", text)
                 )
                 if (first_alpha.islower() and not camel_brand and not symbol_header) or text.endswith("."):
