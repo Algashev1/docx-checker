@@ -71,6 +71,8 @@ def create_check(
         issues, parsed = run_checks(
             document, enabled_codes, payload.excluded_pages,
             precomputed_paragraphs=doc_row.paragraphs_json,
+            source_path=doc_row.stored_path,
+            pdf_path=getattr(doc_row, "pdf_path", None),
         )
 
     summary = {"errors": 0, "warnings": 0, "info": 0}

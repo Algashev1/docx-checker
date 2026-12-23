@@ -1279,7 +1279,8 @@ def _has_toc_field(document):
     return False
 
 
-def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragraphs=None):
+def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragraphs=None,
+               source_path=None, pdf_path=None):
     """
     document: a docx.Document object
     enabled_rule_codes: set of rule codes that are enabled (engine skips disabled ones)
@@ -3417,6 +3418,30 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 "описательной части.",
                 paragraph_index=-1, page_number=None, excerpt="",
             ))
+
+    # 27. visual_empty_space -- large blank areas at the bottom of pages in
+    # the middle of a section (e.g. a figure/table moved to the next page).
+    # Needs a rendered PDF; silently skipped when no source path/PDF is given
+    # or LibreOffice/PyMuPDF is unavailable.
+    if enabled("visual_empty_space") and (source_path or pdf_path):
+        try:
+            from .visual_layout import find_visual_empty_spaces
+            visual_findings = find_visual_empty_spaces(
+                docx_path=source_path,
+                pdf_path=pdf_path,
+                parsed_paragraphs=parsed,
+            )
+            for finding in visual_findings:
+                issues.append(Issue(
+                    "visual_empty_space", "warning",
+                    finding["message"],
+                    paragraph_index=finding.get("paragraph_index", -1),
+                    page_number=finding.get("page_number"),
+                    excerpt=finding.get("excerpt", ""),
+                ))
+        except Exception:
+            # Visual layout checking is auxiliary and must not break checks.
+            pass
 
     # De-dupe: guard against the exact same finding (rule + paragraph +
     # message) being reported more than once -- e.g. a .docx with repeated/
