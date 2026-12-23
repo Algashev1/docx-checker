@@ -377,7 +377,7 @@ def _structural_key(stripped_upper):
     title = m.group("title").strip() if m else text
     if title in STRUCTURAL_TITLES:
         return title
-    if APPENDIX_TITLE_RE.match(title):
+    if APPENDIX_TITLE_RE.match(title) or re.match(r"^ПРИЛОЖЕНИЕ\s+[А-ЯЁA-Z]", title):
         return "ПРИЛОЖЕНИЕ"
     return None
 
@@ -662,7 +662,7 @@ def _build_skip_indices(parsed):
     # only the appendix heading itself remains visible to the heading rules.
     appendix_starts = [
         i for i, e in enumerate(parsed)
-        if (_structural_key((e.get("text") or "").strip().upper()) or "").startswith("ПРИЛОЖЕНИЕ")
+        if re.match(r"^ПРИЛОЖЕНИЕ\s+[А-ЯЁA-Z]", (e.get("text") or "").strip().upper())
     ]
     for pos, start in enumerate(appendix_starts):
         end = appendix_starts[pos + 1] if pos + 1 < len(appendix_starts) else len(parsed)
@@ -1598,7 +1598,12 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             has_underline = any(run.underline for run in paragraph.runs if run.text.strip())
             if has_underline:
                 reasons.append("не должен быть подчёркнут")
-            if stripped != upper and not effective_all_caps(paragraph):
+            appendix_heading_line = bool(
+                re.match(r"^ПРИЛОЖЕНИЕ\s+[А-ЯЁA-Z]", stripped)
+                and stripped.splitlines()
+                and stripped.splitlines()[0] == stripped.splitlines()[0].upper()
+            )
+            if stripped != upper and not effective_all_caps(paragraph) and not appendix_heading_line:
                 reasons.append("должен быть напечатан прописными буквами")
             if NUMBERED_STRUCTURAL_RE.match(stripped):
                 reasons.append("не должен быть пронумерован")
@@ -2982,7 +2987,11 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     reasons.append(
                         f"ключевых слов должно быть от 5 до 15 (обнаружено {len(items)})"
                     )
-                if any(any(ch.islower() for ch in item) for item in items):
+                if any(
+                    any(ch.islower() for ch in item)
+                    and not any(ch.isupper() and ch.isascii() for ch in item)
+                    for item in items
+                ):
                     reasons.append("ключевые слова печатаются прописными буквами")
                 if kw_text.rstrip().endswith("."):
                     reasons.append("точка в конце перечня ключевых слов не ставится")
