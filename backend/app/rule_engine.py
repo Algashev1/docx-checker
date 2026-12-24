@@ -22,7 +22,29 @@ from .docx_format import (
     effective_all_caps,
     effective_bold,
     effective_page_break_before,
+    iter_style_chain,
 )
+
+
+def _style_chain_has_numbering(paragraph):
+    """True if the paragraph style chain carries list numbering.
+
+    Numbering levels can define their own indentation in numbering.xml, which
+    overrides the base style indent; in that case the inherited first-line
+    indent is not reliable and should not be flagged.
+    """
+    try:
+        chain = iter_style_chain(paragraph.style)
+    except Exception:
+        return False
+    for style in chain:
+        try:
+            ppr = style.element.pPr
+            if ppr is not None and ppr.find(qn("w:numPr")) is not None:
+                return True
+        except Exception:
+            continue
+    return False
 
 CM_TOLERANCE = Cm(0.05)
 INDENT_TOLERANCE = Cm(0.1)
@@ -1612,6 +1634,13 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 reasons.append("должен быть напечатан прописными буквами")
             if NUMBERED_STRUCTURAL_RE.match(stripped):
                 reasons.append("не должен быть пронумерован")
+            structural_indent = effective_first_line_indent(paragraph)
+            if (
+                structural_indent is not None
+                and abs(structural_indent) > CM_TOLERANCE
+                and not _style_chain_has_numbering(paragraph)
+            ):
+                reasons.append("не должен иметь абзацный отступ")
 
             if not _starts_new_page(parsed, i):
                 reasons.append("должен начинаться с новой страницы")
@@ -1669,10 +1698,15 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 reasons.append("должен начинаться с прописной буквы")
             indent = effective_first_line_indent(paragraph)
             if indent is None:
-                reasons.append("должен иметь абзацный отступ (красную строку) 1.25 см")
+                style_name = (paragraph.style.name or "").lower()
+                if not style_name.startswith(("heading", "заголовок")):
+                    reasons.append("должен иметь абзацный отступ (красную строку) 1.25 см")
             elif abs(indent - EXPECTED_INDENT) > INDENT_TOLERANCE:
                 actual_cm = round(indent / Cm(1), 2)
                 reasons.append(f"абзацный отступ (красная строка) должен быть 1.25 см, обнаружено {actual_cm} см")
+            alignment = effective_alignment(paragraph)
+            if alignment in (WD_ALIGN_PARAGRAPH.CENTER, WD_ALIGN_PARAGRAPH.RIGHT):
+                reasons.append("должен быть выровнен по левому краю или по ширине, а не по центру")
             if reasons:
                 issues.append(Issue(
                     "section_heading_format", "warning",
@@ -1884,6 +1918,9 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
 
             if effective_alignment(paragraph) != WD_ALIGN_PARAGRAPH.CENTER:
                 reasons.append("подпись должна быть выровнена по центру страницы")
+            caption_indent = effective_first_line_indent(paragraph)
+            if caption_indent is not None and abs(caption_indent) > CM_TOLERANCE:
+                reasons.append("подпись не должна иметь абзацный отступ")
 
             title = cap["title"]
             dash = cap["dash"]
