@@ -662,7 +662,7 @@ def _build_skip_indices(parsed):
     # only the appendix heading itself remains visible to the heading rules.
     appendix_starts = [
         i for i, e in enumerate(parsed)
-        if re.match(r"^ПРИЛОЖЕНИЕ\s+[А-ЯЁA-Z]", (e.get("text") or "").strip())
+        if re.match(r"^(?i:приложение)\s+[А-ЯЁA-Z]", (e.get("text") or "").strip())
         and not _is_toc_paragraph(e)
     ]
     for pos, start in enumerate(appendix_starts):
@@ -1215,7 +1215,7 @@ def _structural_zone(parsed, key):
     for j in range(start + 1, len(parsed)):
         if (
             _structural_key((parsed[j].get("text") or "").strip().upper()) is not None
-            or re.match(r"^ПРИЛОЖЕНИЕ\s+[А-ЯЁA-Z]", (parsed[j].get("text") or "").strip())
+            or re.match(r"^(?i:приложение)\s+[А-ЯЁA-Z]", (parsed[j].get("text") or "").strip())
         ):
             end = j
             break
