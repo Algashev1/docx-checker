@@ -79,7 +79,13 @@ def _paragraph_text(paragraph):
     python-docx's Paragraph.text skips w:fldSimple results, so captions like
     "Рисунок {SEQ Рисунок} – Название" look like "Рисунок  – Название".
     """
-    return "".join(node.text or "" for node in paragraph._p.iter(qn("w:t")))
+    parts = []
+    for node in paragraph._p.iter():
+        if node.tag == qn("w:t"):
+            parts.append(node.text or "")
+        elif node.tag == qn("w:tab"):
+            parts.append("\t")
+    return "".join(parts)
 
 
 def parse_paragraphs(document):

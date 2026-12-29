@@ -174,7 +174,7 @@ KEYWORDS_RE = re.compile(r"^ключевые\s+слова\s*:?\s*", re.IGNORECAS
 
 def _looks_like_volume_line(text):
     lower = (text or "").lower()
-    if not re.search(r"отч[её]т|объ[её]м", lower):
+    if not re.search(r"отч[её]т|объ[её]м|пояснительн", lower):
         return False
     return all(re.search(pattern, lower) for pattern in REFERAT_VOLUME_PATTERNS)
 
