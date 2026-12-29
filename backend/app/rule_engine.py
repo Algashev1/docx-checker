@@ -1038,7 +1038,8 @@ def _unique_table_cells(table):
 
 def _cell_is_empty(cell):
     """A cell with a picture but no text is not empty."""
-    if cell.text.strip():
+    cell_text = "".join(node.text or "" for node in cell._tc.iter(qn("w:t")))
+    if cell_text.strip():
         return False
     for paragraph in cell.paragraphs:
         if _paragraph_has_visual_content(paragraph):
@@ -3450,6 +3451,13 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
         # app.xml <Pages> is a useful second estimate. Use the larger one so
         # a short heuristic doesn't produce a false "too short" finding.
         effective_pages = max(page_count, metadata_pages or 0)
+        if pdf_path:
+            try:
+                import fitz
+                with fitz.open(pdf_path) as rendered_pdf:
+                    effective_pages = max(effective_pages, rendered_pdf.page_count)
+            except Exception:
+                pass
         word_count = sum(len(paragraph.text.split()) for paragraph in document.paragraphs)
         # The heuristic page counter undercounts long flowing documents (for
         # example, a 56-page report can look like 15 pages when Word inserts
