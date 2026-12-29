@@ -630,7 +630,11 @@ def _starts_new_page(parsed, i):
 
 def _is_toc_paragraph(entry):
     style = (entry.get("style_name") or "").strip().lower()
-    return style.startswith("toc") or style in ("оглавление", "toc")
+    return (
+        style.startswith("toc")
+        or style.startswith("оглавление")
+        or style in ("toc", "оглавление")
+    )
 
 
 def _build_skip_indices(parsed):
@@ -717,7 +721,10 @@ def _paragraph_has_visual_content(paragraph):
 
 
 def _is_blank_for_empty_space(paragraph):
-    return not paragraph.text.strip() and not _paragraph_has_visual_content(paragraph)
+    # Text may live inside a content control (Google Docs wraps body
+    # paragraphs in w:sdt, which python-docx's Paragraph.text does not see).
+    text = "".join(node.text or "" for node in paragraph._p.iter(qn("w:t")))
+    return not text.strip() and not _paragraph_has_visual_content(paragraph)
 
 
 def _build_numbering_map(document):
@@ -1634,13 +1641,6 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 reasons.append("должен быть напечатан прописными буквами")
             if NUMBERED_STRUCTURAL_RE.match(stripped):
                 reasons.append("не должен быть пронумерован")
-            structural_indent = effective_first_line_indent(paragraph)
-            if (
-                structural_indent is not None
-                and abs(structural_indent) > CM_TOLERANCE
-                and not _style_chain_has_numbering(paragraph)
-            ):
-                reasons.append("не должен иметь абзацный отступ")
 
             if not _starts_new_page(parsed, i):
                 reasons.append("должен начинаться с новой страницы")
@@ -1704,9 +1704,6 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             elif abs(indent - EXPECTED_INDENT) > INDENT_TOLERANCE:
                 actual_cm = round(indent / Cm(1), 2)
                 reasons.append(f"абзацный отступ (красная строка) должен быть 1.25 см, обнаружено {actual_cm} см")
-            alignment = effective_alignment(paragraph)
-            if alignment in (WD_ALIGN_PARAGRAPH.CENTER, WD_ALIGN_PARAGRAPH.RIGHT):
-                reasons.append("должен быть выровнен по левому краю или по ширине, а не по центру")
             if reasons:
                 issues.append(Issue(
                     "section_heading_format", "warning",
@@ -1918,9 +1915,6 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
 
             if effective_alignment(paragraph) != WD_ALIGN_PARAGRAPH.CENTER:
                 reasons.append("подпись должна быть выровнена по центру страницы")
-            caption_indent = effective_first_line_indent(paragraph)
-            if caption_indent is not None and abs(caption_indent) > CM_TOLERANCE:
-                reasons.append("подпись не должна иметь абзацный отступ")
 
             title = cap["title"]
             dash = cap["dash"]
@@ -3011,7 +3005,18 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             ]
 
             volume_entry = body_entries[0] if body_entries else None
-            if volume_entry is None or not _looks_like_volume_line(volume_entry[0]["text"].strip()):
+            volume_text = volume_entry[0]["text"].strip() if volume_entry else ""
+            volume_ok = bool(volume_text and _looks_like_volume_line(volume_text))
+            if (
+                volume_text
+                and not volume_ok
+                and "рис" not in volume_text.lower()
+                and not any(_parse_figure_caption(e["text"].strip()) for e in parsed)
+            ):
+                # A report with no figures may omit "0 рисунков" in the volume
+                # line; the remaining counts must still be present.
+                volume_ok = _looks_like_volume_line(volume_text + " 0 рисунков")
+            if not volume_ok:
                 issues.append(Issue(
                     "referat_format", "warning",
                     "В реферате нет первой строки со сведениями об объёме "

@@ -216,6 +216,18 @@ class SkipZoneTests(EngineTestCase):
         doc.add_paragraph("2 Петров, П.П. Название книги [Текст].")
         self.assert_no_issue(doc, "section_heading_format", "section_new_page")
 
+    def test_russian_toc_style_is_not_treated_as_appendix_start(self):
+        doc = make_doc()
+        add_structural(doc, "СОДЕРЖАНИЕ")
+        toc = get_or_add_style(doc, "Оглавление 1")
+        doc.add_paragraph("ПРИЛОЖЕНИЕ А Листинги программы\t31", style=toc)
+        add_structural(doc, "ВВЕДЕНИЕ")
+        body = doc.add_paragraph("Основной текст отчёта.")
+        body.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
+        body.paragraph_format.first_line_indent = Cm(1.25)
+        body.paragraph_format.line_spacing = 1.0
+        self.assert_issue(doc, "line_spacing", "полуторным")
+
 
 class StructuralHeadingTests(EngineTestCase):
     def test_definitions_heading_is_checked(self):
@@ -374,6 +386,14 @@ class FigureCaptionTests(EngineTestCase):
         doc = make_doc()
         doc.add_paragraph("Рисунок 6.1 показывает зависимость времени отклика.")
         self.assert_no_issue(doc, "figure_caption_format")
+
+    def test_listing_caption_line_spacing_is_checked(self):
+        doc = make_doc()
+        caption = doc.add_paragraph("Листинг 1 – Пример программы")
+        caption.alignment = WD_ALIGN_PARAGRAPH.LEFT
+        caption.paragraph_format.first_line_indent = Cm(0)
+        caption.paragraph_format.line_spacing = 1.0
+        self.assert_issue(doc, "line_spacing", "полуторным")
 
 
 class PageSetupTests(EngineTestCase):
@@ -713,7 +733,9 @@ class FormulaTests(EngineTestCase):
             paragraph.alignment = WD_ALIGN_PARAGRAPH.CENTER
         if omml:
             paragraph._p.append(OxmlElement("m:oMath"))
-        paragraph.add_run(" " + number)
+        run = paragraph.add_run(" " + number)
+        run.font.name = "Times New Roman"
+        run.font.size = Pt(14)
         return paragraph
 
     def test_valid_formula_passes(self):
@@ -823,7 +845,9 @@ class FormulaTests(EngineTestCase):
         paragraph = doc.add_paragraph()
         paragraph.alignment = WD_ALIGN_PARAGRAPH.JUSTIFY
         paragraph._p.append(OxmlElement("m:oMath"))
-        paragraph.add_run("\t\t(1)")
+        run = paragraph.add_run("\t\t(1)")
+        run.font.name = "Times New Roman"
+        run.font.size = Pt(14)
         doc.add_paragraph("")
         self.assert_no_issue(doc, "formula_format")
 

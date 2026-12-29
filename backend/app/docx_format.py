@@ -115,8 +115,6 @@ def effective_first_line_indent(paragraph):
             style_pPr = style.element.pPr
             style_ind = style_pPr.find(qn("w:ind")) if style_pPr is not None else None
             raw = style_ind.get(qn("w:firstLine")) if style_ind is not None else None
-            if not raw and style_ind is not None:
-                raw = style_ind.get(qn("w:left"))
             if raw:
                 return Emu(int(float(raw) * 635))
     except (TypeError, ValueError, AttributeError):
@@ -127,8 +125,6 @@ def effective_first_line_indent(paragraph):
     ppr = _doc_default_pPr(paragraph)
     ind = ppr.find(qn("w:ind")) if ppr is not None else None
     raw = ind.get(qn("w:firstLine")) if ind is not None else None
-    if not raw and ind is not None:
-        raw = ind.get(qn("w:left"))
     if raw:
         try:
             return Emu(int(float(raw) * 635))
