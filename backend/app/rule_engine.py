@@ -201,6 +201,12 @@ def _source_reference_numbers(text):
     """Extract source numbers from [3], [10, с. 96], [17–23], [20, 23, 30]."""
     for bracket in re.finditer(r"\[([^\]]+)\]", text or ""):
         body = bracket.group(1)
+        if ";" in body:
+            # Array/interval/list with semicolons, e.g. "[0; 5)" or "[−6; −4; 0]".
+            continue
+        if re.search(r"\d+[.,]\d+\s*[;–—-]\s*\d+", body):
+            # Decimal interval, e.g. "[0,05; 0,11]" -- not a citation.
+            continue
         for token in re.split(r",", body):
             token = token.strip()
             token = re.sub(r"^с\.\s*", "", token, flags=re.IGNORECASE).strip()
@@ -385,6 +391,16 @@ def _safe_float_close(value, target, tolerance=0.02):
         return abs(float(value) - target) < tolerance
     except (TypeError, ValueError):
         return False
+
+
+def _is_appendix_heading_text(text):
+    """True for "ПРИЛОЖЕНИЕ А"/"Приложение А. Название", not "Приложение А содержит ..."."""
+    value = (text or "").strip()
+    m = re.match(r"^(?i:приложение)\s+[А-ЯЁA-Z](.*)$", value)
+    if not m:
+        return False
+    rest = m.group(1).lstrip()
+    return not (rest and rest[0].islower())
 
 
 def _structural_key(stripped_upper):
@@ -630,6 +646,9 @@ def _starts_new_page(parsed, i):
 
 def _is_toc_paragraph(entry):
     style = (entry.get("style_name") or "").strip().lower()
+    text = (entry.get("text") or "").strip()
+    if re.search(r"(?:\t|[.…]{2,})\s*\d+\s*$", text):
+        return True
     return (
         style.startswith("toc")
         or style.startswith("оглавление")
@@ -688,7 +707,7 @@ def _build_skip_indices(parsed):
     # only the appendix heading itself remains visible to the heading rules.
     appendix_starts = [
         i for i, e in enumerate(parsed)
-        if re.match(r"^(?i:приложение)\s+[А-ЯЁA-Z]", (e.get("text") or "").strip())
+        if _is_appendix_heading_text((e.get("text") or "").strip())
         and not _is_toc_paragraph(e)
     ]
     for pos, start in enumerate(appendix_starts):
@@ -1245,7 +1264,7 @@ def _structural_zone(parsed, key):
     for j in range(start + 1, len(parsed)):
         if (
             _structural_key((parsed[j].get("text") or "").strip().upper()) is not None
-            or re.match(r"^(?i:приложение)\s+[А-ЯЁA-Z]", (parsed[j].get("text") or "").strip())
+            or _is_appendix_heading_text((parsed[j].get("text") or "").strip())
         ):
             end = j
             break
@@ -1622,6 +1641,11 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             if not stripped:
                 continue
             upper = stripped.upper()
+            if (
+                re.match(r"^(?i:приложение)\s+[А-ЯЁA-Z]", stripped)
+                and not _is_appendix_heading_text(stripped)
+            ):
+                continue
             if _structural_key(upper) is None:
                 continue
 
@@ -2039,13 +2063,14 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 other_idx = other_entry["index"]
                 if other_idx in caption_paragraph_indices or other_idx in skip:
                     continue
-                other_text = paragraphs[other_idx].text
+                other_text = other_entry["text"]
                 referenced = ref_re.search(other_text) is not None
                 if not referenced:
-                    m = list_ref_re.search(other_text)
-                    if m:
+                    for m in list_ref_re.finditer(other_text):
                         tail = other_text[m.end():m.end() + 100]
-                        referenced = re.search(r"(?<![\d.])" + re.escape(label) + r"(?!\d)", tail) is not None
+                        if re.search(r"(?<![\d.])" + re.escape(label) + r"(?!\d)", tail):
+                            referenced = True
+                            break
                 if referenced:
                     first_ref_idx = other_idx
                     break
@@ -2577,13 +2602,14 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 other_idx = other_entry["index"]
                 if other_idx in caption_indices or other_idx in skip:
                     continue
-                other_text = paragraphs[other_idx].text
+                other_text = other_entry["text"]
                 referenced = ref_re.search(other_text) is not None
                 if not referenced:
-                    m = list_ref_re.search(other_text)
-                    if m:
+                    for m in list_ref_re.finditer(other_text):
                         tail = other_text[m.end():m.end() + 100]
-                        referenced = re.search(r"(?<![\d.])" + re.escape(label) + r"(?!\d)", tail) is not None
+                        if re.search(r"(?<![\d.])" + re.escape(label) + r"(?!\d)", tail):
+                            referenced = True
+                            break
                 if referenced:
                     first_ref_idx = other_idx
                     break
@@ -2758,7 +2784,13 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     or re.match(r"^[^\u0400-\u04FF]", text)
                     or re.match(r"^[A-Za-z][A-Za-z0-9_-]*\d", text)
                 )
-                if (first_alpha.islower() and not camel_brand and not symbol_header) or text.endswith("."):
+                abbrev_end = bool(re.search(
+                    r"(?:^|\s)(?:п\.\s*п\.|т\.\s*[дпе]\.|гг?\.|с\.|рис\.|табл\.|им\.)$",
+                    text, re.IGNORECASE,
+                ))
+                if (
+                    first_alpha.islower() and not camel_brand and not symbol_header
+                ) or (text.endswith(".") and not abbrev_end):
                     bad_columns.append(column)
             if bad_columns:
                 columns = ", ".join(str(column) for column in bad_columns)
@@ -2904,7 +2936,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 other_idx = other_entry["index"]
                 if other_idx in formula_indices or other_idx in skip:
                     continue
-                if ref_re.search(paragraphs[other_idx].text):
+                if ref_re.search(other_entry["text"]):
                     first_ref_idx = other_idx
                     break
             if first_ref_idx is None:
@@ -3229,7 +3261,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     last_para_idx = idx
                     if idx in skip or start <= idx < end:
                         continue
-                    text = obj.text
+                    text = parsed[idx]["text"]
                 else:
                     idx = last_para_idx
                     if idx is None or idx in skip or start <= idx < end:
@@ -3356,7 +3388,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                     break
                 if other_idx in skip:
                     continue
-                if ref_re.search(paragraphs[other_idx].text):
+                if ref_re.search(other_entry["text"]):
                     first_ref_idx = other_idx
                     break
             if first_ref_idx is None:
