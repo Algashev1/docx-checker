@@ -396,7 +396,7 @@ def _safe_float_close(value, target, tolerance=0.02):
 def _is_appendix_heading_text(text):
     """True for "ПРИЛОЖЕНИЕ А"/"Приложение А. Название", not "Приложение А содержит ..."."""
     value = (text or "").strip()
-    m = re.match(r"^(?i:приложение)\s+[А-ЯЁA-Z](.*)$", value)
+    m = re.match(r"^(?i:приложение)\s+[А-ЯЁA-Z](.*)$", value, re.DOTALL)
     if not m:
         return False
     rest = m.group(1).lstrip()
@@ -2506,14 +2506,27 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
                 continue
             stripped = parsed[pid]["text"].strip()
             cap = _parse_table_caption(stripped)
+            caption_text = stripped
+            embedded = False
+            if cap is None:
+                # A caption may follow a line break inside the same paragraph
+                # (Google Docs often joins the preceding sentence and caption).
+                for line in reversed([line.strip() for line in stripped.splitlines() if line.strip()]):
+                    parsed_caption = _parse_table_caption(line)
+                    if parsed_caption is not None:
+                        cap = parsed_caption
+                        caption_text = line
+                        embedded = True
+                        break
             if cap is None:
                 continue
             captions.append({
                 "block": bi,
                 "index": pid,
                 "paragraph": obj,
-                "text": stripped,
+                "text": caption_text,
                 "cap": cap,
+                "embedded": embedded,
             })
 
         for item in captions:
@@ -2527,7 +2540,7 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             ):
                 reasons.append("название таблицы должно быть выровнено по левому краю")
             indent = effective_first_line_indent(paragraph)
-            if indent is not None and abs(indent) > CM_TOLERANCE:
+            if not item.get("embedded") and indent is not None and abs(indent) > CM_TOLERANCE:
                 reasons.append("название таблицы не должно иметь абзацного отступа")
             if cap["dash"] and cap["dash"] not in ALLOWED_CAPTION_DASHES:
                 reasons.append(f"номер и название таблицы должны разделяться тире «{CORRECT_CAPTION_DASH}»")
@@ -2600,9 +2613,15 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             first_ref_idx = None
             for other_entry in parsed:
                 other_idx = other_entry["index"]
-                if other_idx in caption_indices or other_idx in skip:
+                if other_idx in skip:
+                    continue
+                if other_idx in caption_indices and not (
+                    item.get("embedded") and other_idx == item["index"]
+                ):
                     continue
                 other_text = other_entry["text"]
+                if item.get("embedded") and other_idx == item["index"]:
+                    other_text = other_text.splitlines()[0]
                 referenced = ref_re.search(other_text) is not None
                 if not referenced:
                     for m in list_ref_re.finditer(other_text):
@@ -3156,11 +3175,18 @@ def run_checks(document, enabled_rule_codes, excluded_pages, precomputed_paragra
             ))
         else:
             start, end = zone
-            entries = [
-                (parsed[j], parsed[j]["text"].strip())
-                for j in range(start + 1, end)
-                if parsed[j]["text"].strip()
-            ]
+            entries = []
+            for j in range(start + 1, end):
+                raw = parsed[j]["text"].strip()
+                if not raw:
+                    continue
+                lines = [line.strip() for line in raw.splitlines() if line.strip()]
+                numbered = [line for line in lines if re.match(r"^\d+[.)]?\s+\S", line)]
+                if len(numbered) >= 2:
+                    for line in numbered:
+                        entries.append(({**parsed[j], "text": line}, line))
+                else:
+                    entries.append((parsed[j], raw))
             if not entries:
                 issues.append(Issue(
                     "source_format", "warning",

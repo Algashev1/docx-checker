@@ -85,6 +85,8 @@ def _paragraph_text(paragraph):
             parts.append(node.text or "")
         elif node.tag == qn("w:tab"):
             parts.append("\t")
+        elif node.tag == qn("w:br"):
+            parts.append("\n")
     return "".join(parts)
 
 
